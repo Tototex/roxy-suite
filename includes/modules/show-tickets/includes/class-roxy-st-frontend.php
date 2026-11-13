@@ -146,6 +146,7 @@ class Frontend {
               'relation' => 'AND',
               ['key' => '_roxy_start', 'value' => $query_start->format('Y-m-d\TH:i'), 'compare' => '>=', 'type' => 'CHAR'],
               ['key' => '_roxy_pricing_profile', 'value' => 'live_event', 'compare' => '='],
+              ['relation' => 'OR', ['key' => '_roxy_event_id', 'compare' => 'NOT EXISTS'], ['key' => '_roxy_event_id', 'value' => '', 'compare' => '=']],
             ],
           ]);
           foreach ($live_posts->posts as $candidate) {
@@ -176,7 +177,8 @@ class Frontend {
       }
     }
 
-    $posts = array_merge($posts, Events::eligible_public_events($now->getTimestamp(), $window_end->getTimestamp()));
+    $events = Events::eligible_public_events($now->getTimestamp(), $window_end->getTimestamp());
+    $posts = array_merge($posts, $events);
     usort($posts, static function ($a, $b) {
       $a_time = get_post_type($a) === Events::POST_TYPE ? (string)get_post_meta($a->ID, '_roxy_event_first_start', true) : (string)get_post_meta($a->ID, '_roxy_start', true);
       $b_time = get_post_type($b) === Events::POST_TYPE ? (string)get_post_meta($b->ID, '_roxy_event_first_start', true) : (string)get_post_meta($b->ID, '_roxy_start', true);

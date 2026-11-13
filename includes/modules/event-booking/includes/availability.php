@@ -165,14 +165,15 @@ function roxy_eb_check_lead_time(DateTimeImmutable $doorsOpen) {
     return $doorsOpen >= $now->modify('+' . $lead . ' hours');
 }
 
-function roxy_eb_is_slot_available(DateTimeImmutable $reservedStart, DateTimeImmutable $reservedEnd, $ignore_booking_id = 0, bool $throw_read_errors = false, $ignore_showing_id = 0) {
+function roxy_eb_is_slot_available(DateTimeImmutable $reservedStart, DateTimeImmutable $reservedEnd, $ignore_booking_id = 0, bool $throw_read_errors = false, $ignore_showing_id = 0, bool $include_showtime_blocks = true) {
     $start_mysql = roxy_eb_datetime_to_mysql($reservedStart);
     $end_mysql   = roxy_eb_datetime_to_mysql($reservedEnd);
 
     $bookings = roxy_eb_repo_list_bookings_in_range($start_mysql, $end_mysql);
     if (is_wp_error($bookings)) { if ($throw_read_errors) throw new RuntimeException($bookings->get_error_message()); return false; }
+    $ignored_booking_ids = array_fill_keys(array_filter(array_map('intval', (array) $ignore_booking_id)), true);
     foreach ($bookings as $b) {
-        if (intval($ignore_booking_id) > 0 && intval($b['id']) === intval($ignore_booking_id)) continue;
+        if (isset($ignored_booking_ids[(int) $b['id']])) continue;
         return false;
     }
 
@@ -182,7 +183,8 @@ function roxy_eb_is_slot_available(DateTimeImmutable $reservedStart, DateTimeImm
     if (!empty($blocks)) return false;
 
     // fixed showtime blocks
-    $showBlocks = roxy_eb_get_showtime_blocks_for_range($reservedStart, $reservedEnd);
+    // Recurring movie hours protect public showings from rentals, not from themselves.
+    $showBlocks = $include_showtime_blocks ? roxy_eb_get_showtime_blocks_for_range($reservedStart, $reservedEnd) : [];
     foreach ($showBlocks as $sb) {
         /** @var DateTimeImmutable $sbStart */
         $sbStart = $sb['start']; $sbEnd = $sb['end'];

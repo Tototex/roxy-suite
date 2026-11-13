@@ -175,7 +175,7 @@ function roxy_eb_reservation_run(callable $callback, array $additional_transacti
 }
 
 /** Serialize a managed showing-time write with event bookings and manual room blocks. */
-function roxy_eb_with_showing_time_lock(string $show_start, $ignore_showing_id, callable $write, bool $uses_terms = false) {
+function roxy_eb_with_showing_time_lock(string $show_start, $ignore_showing_id, callable $write, bool $uses_terms = false, $ignore_booking_id = 0) {
     global $wpdb;
     $start = null;
     foreach (['!Y-m-d\\TH:i', '!Y-m-d\\TH:i:s', '!Y-m-d H:i', '!Y-m-d H:i:s'] as $format) {
@@ -190,10 +190,10 @@ function roxy_eb_with_showing_time_lock(string $show_start, $ignore_showing_id, 
 
     $tables = [$wpdb->posts, $wpdb->postmeta];
     if ($uses_terms) $tables = array_merge($tables, [$wpdb->terms, $wpdb->term_taxonomy, $wpdb->term_relationships]);
-    return roxy_eb_reservation_run(static function ($guard) use ($start, $ignore_showing_id, $write) {
+    return roxy_eb_reservation_run(static function ($guard) use ($start, $ignore_showing_id, $write, $ignore_booking_id) {
         $reserved_start = $start->modify('-2 hours');
         $reserved_end = $start->modify('+2 hours');
-        if (!roxy_eb_is_slot_available($reserved_start, $reserved_end, 0, true, $ignore_showing_id)) {
+        if (!roxy_eb_is_slot_available($reserved_start, $reserved_end, $ignore_booking_id, true, $ignore_showing_id, false)) {
             return new WP_Error('reservation_conflict', 'That showing time overlaps another room reservation or showing. The change was not saved.');
         }
         return $write($guard);
