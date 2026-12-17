@@ -724,6 +724,14 @@ class Store {
         'event_booking', $payload['source_ref']
       ), ARRAY_A);
       if ($wpdb->last_error !== '') throw new \RuntimeException('Could not check the existing Grosses rental booking.');
+      if (!$is_cancelled && $payload['invoice_amount'] == 0 && $invoice_status === 'not_needed') {
+        foreach (get_option('roxy_grosses_rental_invoice_links', []) as $link) {
+          if ($link['booking'] !== $payload['source_ref']) continue;
+          $payload['status'] = 'Complimentary';
+          $payload['notes'] = 'Complimentary booking #' . $booking_id . '; concessions only on Square invoice #' . $link['number'];
+          break;
+        }
+      }
       $existing_report_date = (string) ($existing['report_date'] ?? '');
       $was_in_requested_range = $existing_report_date >= $date_from && $existing_report_date <= $date_to;
       if (!$within_requested_range && !$was_in_requested_range && !$is_cancelled) continue;

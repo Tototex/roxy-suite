@@ -9,6 +9,7 @@ class Reporter {
   private const REFUND_PENDING_FROM = 'roxy_grosses_refund_pending_from';
   private const BOOKING_REBALANCE_PENDING_DATES = 'roxy_grosses_booking_rebalance_pending_dates';
   public static function init(): void {
+    add_action('roxy_grosses_check_rental_invoice', [__CLASS__, 'check_rental_invoice']);
     add_action('admin_post_roxy_grosses_send_manual', [__CLASS__, 'handle_manual_send']);
     add_action('admin_post_roxy_grosses_pull_database', [__CLASS__, 'handle_pull_database']);
     add_action('admin_post_roxy_grosses_pull_live_database', [__CLASS__, 'handle_pull_live_database']);
@@ -2156,8 +2157,51 @@ class Reporter {
     });
   }
 
+  // Only explicitly linked, concessions-only Square orders use the service date.
+  // Keep the original close timestamp intact for payment and cashflow reporting.
+  private static function rental_concession_orders(array $orders, string $from, string $to): array {
+    $links = function_exists('get_option') ? get_option('roxy_grosses_rental_invoice_links', []) : [];
+    if (!$links) return $orders;
+    $orders = array_values(array_filter($orders, static fn($order) => !isset($links[$order['id'] ?? ''])));
+    $due = array_filter($links, static fn($link) => $link['date'] >= $from && $link['date'] <= $to);
+    if (!$due) return $orders;
+    foreach (Square::retrieve_orders(array_keys($due)) as $order) {
+      $link = $due[$order['id']];
+      if (($order['state'] ?? '') !== 'COMPLETED') continue;
+      $net = 0;
+      foreach ($order['line_items'] as $item) $net += self::square_line_item_concession_cents($item);
+      if (($order['reference_id'] ?? '') !== $link['reference'] || !empty($order['refunds']) || !empty($order['returns'])
+        || ($order['total_money']['amount'] ?? null) !== $link['total_cents'] || $net !== $link['net_cents']) {
+        throw new \RuntimeException('Linked Square rental invoice changed. Verify the concession amounts before refreshing.');
+      }
+      $order['_rental_entry_id'] = $link['entry_id'];
+      $order['_service_date'] = $link['date'];
+      $orders[] = $order;
+    }
+    return $orders;
+  }
+
+  public static function check_rental_invoice(string $id): void {
+    $link = get_option('roxy_grosses_rental_invoice_links', [])[$id] ?? null;
+    if (!$link) return;
+    try {
+      $order = Square::retrieve_orders([$id])[0];
+      if (($order['state'] ?? '') === 'COMPLETED') {
+        $row = Store::get_rental_entry($link['entry_id']);
+        if (!$row || $row['report_date'] !== $link['date'] || $row['source_ref'] !== $link['booking'] || !empty($row['is_locked'])) {
+          throw new \RuntimeException('Linked rental missing, moved or locked.');
+        }
+        self::rebalance_concessions_for_date($link['date']);
+      } elseif (($order['state'] ?? '') !== 'CANCELED') return;
+      wp_clear_scheduled_hook('roxy_grosses_check_rental_invoice', [$id]);
+    } catch (\Throwable $e) {
+      Store::insert_log('error', 'rental-invoice', null, $link['date'], false, 'Rental concession sync will retry: ' . $e->getMessage());
+    }
+  }
+
   private static function apply_concessions_to_reports(array &$reports, string $report_date, array $showings = [], ?array $allocation_reports = null, bool $defer_missing_cross_type_row = false, ?array $orders_override = null): void {
     $orders = $orders_override ?? Square::fetch_orders_for_date($report_date);
+    $orders = self::rental_concession_orders($orders, $report_date, $report_date);
     $matching_showings = self::concession_matching_showings($report_date, $showings, $reports);
     $target_reports = $allocation_reports !== null ? $reports : null;
     if ($allocation_reports !== null) $reports = $allocation_reports;
@@ -2212,7 +2256,7 @@ class Reporter {
     foreach ($orders as $order) {
       $order_closed_at = self::order_closed_at($order);
       foreach ((array) ($order['line_items'] ?? []) as $line_index => $line_item) {
-        if (!self::is_concession_line_item($line_item, $matching_showings, $category_map)) {
+        if (!isset($order['_rental_entry_id']) && !self::is_concession_line_item($line_item, $matching_showings, $category_map)) {
           continue;
         }
 
@@ -2225,7 +2269,16 @@ class Reporter {
         // fallback is valid only when the complete day has one show, not when
         // this movie/live builder happens to contain only one type-specific row.
         $ambiguous_rental_window = false;
-        $candidate_ids = $order_closed_at ? self::matching_entry_ids_for_order_time($order_closed_at, $reports, $single_show_day, $ambiguous_rental_window) : [];
+        if (isset($order['_rental_entry_id'])) {
+          $candidate_ids = array_keys(array_filter($reports, static fn($row) =>
+            ($row['_entry_kind'] ?? '') === 'rental' && (int) ($row['_entry_id'] ?? 0) === $order['_rental_entry_id']));
+          if (count($candidate_ids) !== 1) {
+            if ($defer_missing_cross_type_row) continue;
+            throw new \RuntimeException('Cannot find the linked Square rental for concession allocation.');
+          }
+        } else {
+          $candidate_ids = $order_closed_at ? self::matching_entry_ids_for_order_time($order_closed_at, $reports, $single_show_day, $ambiguous_rental_window) : [];
+        }
         if (!$candidate_ids) {
           // Movie and live builders run separately before the day-wide rebalance.
           // A sale valid for another show type is not unmatched merely because
@@ -3421,6 +3474,7 @@ class Reporter {
 
   /** Group a complete Square range by local sale date; malformed/incomplete orders fail closed. */
   private static function square_in_store_purchase_totals_for_range(array $orders, string $date_from, string $date_to, string $timezone): array {
+    $orders = self::rental_concession_orders($orders, $date_from, $date_to);
     $report_timezone = new \DateTimeZone($timezone);
     $range_start = \DateTimeImmutable::createFromFormat('!Y-m-d', $date_from, $report_timezone);
     $range_end = \DateTimeImmutable::createFromFormat('!Y-m-d', $date_to, $report_timezone)->modify('+1 day');
@@ -3441,6 +3495,7 @@ class Reporter {
       if ($date_errors && ($date_errors['warning_count'] || $date_errors['error_count'])) {
         throw new \RuntimeException('Square returned an invalid order close timestamp. Reconciliation stopped without partial totals.');
       }
+      if (isset($order['_service_date'])) $closed_at = new \DateTimeImmutable($order['_service_date'], $report_timezone);
       $date = $closed_at->setTimezone($report_timezone)->format('Y-m-d');
       if ($closed_at < $range_start || $closed_at >= $range_end || $date < $date_from || $date > $date_to) {
         throw new \RuntimeException('Square returned an order outside the requested reconciliation range. No partial totals were returned.');
@@ -3458,7 +3513,7 @@ class Reporter {
       foreach ($date_orders as $order) {
         foreach ((array) ($order['line_items'] ?? []) as $line_item) {
           $catalog_object_id = (string) ($line_item['catalog_object_id'] ?? '');
-          if ($catalog_object_id === '' || !Square::is_in_store_purchase_item($catalog_object_id, $category_map)) continue;
+          if (!isset($order['_rental_entry_id']) && ($catalog_object_id === '' || !Square::is_in_store_purchase_item($catalog_object_id, $category_map))) continue;
           $totals_cents[$date] = ($totals_cents[$date] ?? 0) + self::square_line_item_concession_cents($line_item);
         }
       }
@@ -3718,6 +3773,7 @@ class Reporter {
   private static function square_in_store_purchase_total_for_date(string $report_date): float {
     $total_cents = 0;
     $orders = Square::fetch_orders_for_date($report_date);
+    $orders = self::rental_concession_orders($orders, $report_date, $report_date);
     $catalog_ids = [];
     foreach ($orders as $order) {
       foreach ((array) ($order['line_items'] ?? []) as $line_item) {
@@ -3732,7 +3788,7 @@ class Reporter {
     foreach ($orders as $order) {
       foreach ((array) ($order['line_items'] ?? []) as $line_item) {
         $catalog_object_id = (string) ($line_item['catalog_object_id'] ?? '');
-        if ($catalog_object_id === '' || !Square::is_in_store_purchase_item($catalog_object_id, $category_map)) {
+        if (!isset($order['_rental_entry_id']) && ($catalog_object_id === '' || !Square::is_in_store_purchase_item($catalog_object_id, $category_map))) {
           continue;
         }
         $total_cents += self::square_line_item_concession_cents($line_item);
