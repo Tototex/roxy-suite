@@ -59,9 +59,12 @@ Meta may show the permissions in a different order. The Facebook Page
 publishing permission pages_manage_posts is required for Facebook posts.
 
 For initial testing, the app may remain in development mode and the person
-authorizing it must have access to the Page and Instagram account. Production
-use may require Meta App Review and advanced access for the requested
-permissions.
+authorizing it must have access to the Page and Instagram account. Meta documents
+that data generated in development mode, including posts, is visible only to
+people with an app role. A successful upload is not proof of public visibility.
+Before production, complete the app's Publish checklist and verify its Live /
+published status. Review and access requirements depend on the use cases and
+permissions actually used.
 
 5. Save the WordPress connection settings
 ------------------------------------------
@@ -88,11 +91,31 @@ professional account, then saves their IDs for later publishing. A successful
 message should name both accounts. Publishing remains disabled until later
 approval and publishing features are enabled.
 
-7. Troubleshooting
+7. Verify production readiness
+------------------------------
+1. Match the App ID saved in WordPress to the app in Meta for Developers.
+2. Check the app's development/live mode and published status. A clean Facebook
+   Page status does not establish that the developer app is live.
+3. Complete the actual Publish checklist, including an appropriate privacy policy
+   URL. Replace placeholder Terms of Service and data-deletion links with the
+   appropriate information for this app; do not point them to Facebook's home page.
+4. Review obsolete development/test posts before launching. Meta documents that
+   development data can become visible to other people after switching to Live.
+5. Verify a genuine promotional post from an account with no app role or Page
+   management access. Check its place on the Page and its public permalink.
+6. Verify feed/Reel and Story destinations separately, including actual video
+   playback. A returned media ID alone does not establish correct delivery.
+
+Reference:
+https://developers.facebook.com/documentation/development/build-and-test/app-modes
+
+8. Troubleshooting
 ------------------
 Invalid Scopes: pages_manage_posts
-    The app was requesting a rejected permission. Confirm the current plugin
-    authorization request does not contain pages_manage_posts.
+    Facebook Page publishing requires pages_manage_posts. Check that the app's
+    Page management use case and permission access are configured appropriately,
+    then authorize again. Do not remove a required publishing permission merely
+    to make the authorization screen succeed.
 
 The domain of this URL is not included in the app's domains
     Add newportroxy.com under App settings > Basic > App Domains. Use only

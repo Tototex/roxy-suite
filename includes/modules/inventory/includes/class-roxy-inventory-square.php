@@ -32,7 +32,35 @@ class Square {
             throw new \RuntimeException('Square returned no inventory variations. No inventory was changed; verify the Square catalog and connection before retrying.');
         }
         $receipt_events = self::retrieve_received_adjustments(Store::orders_waiting_for_receipt(), $locations, $deadline, $pages);
-        foreach (array_chunk(array_keys($items), 1000) as $ids) {
+        $counts = self::counts(array_keys($items), $locations, $deadline, $pages);
+        foreach ($items as $id => $_) $items[$id]['on_hand'] = $counts[$id] ?? 0;
+        // Finish retrieving every inventory page before changing stored stock.
+        if (microtime(true) >= $deadline) throw new \RuntimeException('Square inventory retrieval timed out. No partial pull was saved.');
+        [$deactivated,$reset] = Store::transaction(static function () use ($items,$receipt_events) {
+            $previous=Store::stock_snapshot();
+            foreach ($items as $item) Store::upsert_product($item);
+            $deactivated = Store::deactivate_missing(array_keys($items));
+            $reset = Store::mark_stock_increases($previous,$receipt_events);
+            if (!Store::log('pull', 'success', count($items) . ' Square variations pulled; ' . $deactivated . ' missing variations deactivated; ' . $reset . ' orders reset after stock increases.')) {
+                throw new \RuntimeException('The pull activity could not be saved. Inventory changes were rolled back; please retry.');
+            }
+            return [$deactivated, $reset];
+        });
+        if (function_exists('do_action')) do_action('roxy_inventory_counts_committed', $counts);
+        return $items;
+    }
+
+    public static function tracked_counts(array $ids): array {
+        $locations = array_values(array_unique(\RoxyGrosses\Settings::line_list((string)(\RoxyGrosses\Settings::get_all()['square_location_ids'] ?? ''))));
+        if (!$locations) throw new \RuntimeException('No Square inventory location configured.');
+        foreach ($locations as $location) self::identity($location);
+        $pages = 0;
+        return self::counts($ids, $locations, microtime(true)+45, $pages);
+    }
+
+    private static function counts(array $variation_ids, array $locations, float $deadline, int &$pages): array {
+        $all = [];
+        foreach (array_chunk($variation_ids, 1000) as $ids) {
             $counts = []; $cursor = null; $seen_cursors = []; $seen_counts = [];
             do {
                 self::page_budget($deadline, $pages);
@@ -54,21 +82,9 @@ class Square {
                 }
                 $cursor = self::next_cursor($data, $seen_cursors);
             } while ($cursor !== null);
-            foreach ($ids as $id) $items[$id]['on_hand'] = $counts[$id] ?? 0;
+            $all += $counts;
         }
-        // Finish retrieving every inventory page before changing stored stock.
-        if (microtime(true) >= $deadline) throw new \RuntimeException('Square inventory retrieval timed out. No partial pull was saved.');
-        [$deactivated,$reset] = Store::transaction(static function () use ($items,$receipt_events) {
-            $previous=Store::stock_snapshot();
-            foreach ($items as $item) Store::upsert_product($item);
-            $deactivated = Store::deactivate_missing(array_keys($items));
-            $reset = Store::mark_stock_increases($previous,$receipt_events);
-            if (!Store::log('pull', 'success', count($items) . ' Square variations pulled; ' . $deactivated . ' missing variations deactivated; ' . $reset . ' orders reset after stock increases.')) {
-                throw new \RuntimeException('The pull activity could not be saved. Inventory changes were rolled back; please retry.');
-            }
-            return [$deactivated, $reset];
-        });
-        return $items;
+        return $all;
     }
 
     private static function retrieve_received_adjustments(array $orders, array $locations, float $deadline, int &$pages): array {

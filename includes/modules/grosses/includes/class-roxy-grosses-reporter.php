@@ -54,7 +54,7 @@ class Reporter {
       self::redirect_with_notice('error', 'Choose a valid report date in YYYY-MM-DD format.', 'database');
     }
 
-    $result = self::pull_into_database($report_date, 'manual-pull');
+    $result = self::pull_all_from_square($report_date);
     self::redirect_with_notice($result['success'] ? 'success' : 'error', $result['message'], 'database');
   }
 
@@ -70,7 +70,7 @@ class Reporter {
       self::redirect_with_notice('error', 'Choose a valid report date in YYYY-MM-DD format.', 'live-shows');
     }
 
-    $result = self::pull_live_into_database($report_date, 'manual-live-pull');
+    $result = self::pull_all_from_square($report_date);
     self::redirect_with_notice($result['success'] ? 'success' : 'error', $result['message'], 'live-shows');
   }
 
@@ -179,8 +179,9 @@ class Reporter {
     switch ($dataset) {
       case 'live':
         $rows = Store::iterate_dataset('live', $filters);
-        $header = ['Date', 'Show', 'Show Time', 'Total', 'Presale Tickets', 'Online Ticket', 'Door Ticket', 'Group/Subscriber', 'Gross', 'Concessions'];
+        $header = ['Date', 'Show', 'Show Time', 'Total', 'Presale Tickets', 'Online Ticket', 'Door Ticket', 'Group/Subscriber', 'Ticket Gross', 'Roxy Share %', 'Roxy Ticket Share', 'Performer Ticket Share', 'Flat Transfer to Roxy', 'Roxy Net (incl. concessions)', 'Performer Net', 'Concessions'];
         $records = self::map_export_rows(static function (array $row): array {
+          $split = Store::live_financial_split($row);
           return [
             (string) ($row['report_date'] ?? ''),
             (string) ($row['show_title'] ?? ''),
@@ -191,6 +192,12 @@ class Reporter {
             (int) ($row['door_qty'] ?? 0),
             (int) ($row['group_sub_qty'] ?? 0),
             '$' . number_format((float) ($row['gross_total'] ?? 0), 2, '.', ''),
+            number_format($split['roxy_share_percent'], 2, '.', '') . '%',
+            '$' . number_format($split['roxy_ticket_share'], 2, '.', ''),
+            '$' . number_format($split['performer_ticket_share'], 2, '.', ''),
+            '$' . number_format($split['transfer_to_roxy'], 2, '.', ''),
+            '$' . number_format($split['roxy_net'], 2, '.', ''),
+            '$' . number_format($split['performer_net'], 2, '.', ''),
             '$' . number_format((float) ($row['concessions_total'] ?? 0), 2, '.', ''),
           ];
         }, $rows);
@@ -486,6 +493,13 @@ class Reporter {
     }
   }
 
+  /** A manual Square refresh is date-wide; its originating tab is only a view. */
+  public static function pull_all_from_square(string $report_date): array {
+    $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $report_date, new \DateTimeZone(Settings::get_report_timezone()));
+    if (!$date || $date->format('Y-m-d') !== $report_date) return ['success'=>false, 'message'=>'Choose a valid report date in YYYY-MM-DD format.'];
+    return self::sync_automatic_tables($report_date, 'manual-square-pull');
+  }
+
   public static function pull_into_database(string $report_date, string $mode = 'manual-pull'): array {
     return Square::with_sale_snapshot(static fn() => self::pull_into_database_snapshot($report_date, $mode));
   }
@@ -545,7 +559,8 @@ class Reporter {
 
   private static function pull_live_into_database_snapshot(string $report_date, string $mode): array {
     try {
-      $rows = self::build_live_reports($report_date);
+      $refund_snapshot = RefundSnapshot::load($report_date, null, microtime(true) + 120);
+      $rows = self::build_live_reports($report_date, false, true, $refund_snapshot);
       if (!$rows) {
         throw new \RuntimeException('No live show rows were found for that date.');
       }
@@ -737,7 +752,7 @@ class Reporter {
         $refund_protected += $result['protected'];
       }
       $movie_rows = self::build_reports($report_date, true, $snapshot);
-      $live_rows = self::build_live_reports($report_date, true);
+      $live_rows = self::build_live_reports($report_date, true, true, $snapshot);
 
       $movie_result = ['created' => 0, 'updated' => 0, 'skipped' => 0];
       $live_result = ['created' => 0, 'updated' => 0, 'skipped' => 0];
@@ -775,7 +790,7 @@ class Reporter {
       }
 
       $message = sprintf(
-        'Automatic sync updated Movies (%d row(s): %d created, %d updated) and Live Shows (%d row(s): %d created, %d updated) for %s.',
+        ($mode === 'manual-square-pull' ? 'Square pull' : 'Automatic sync') . ' updated Movies (%d row(s): %d created, %d updated) and Live Shows (%d row(s): %d created, %d updated) for %s.',
         count($movie_rows),
         (int) ($movie_result['created'] ?? 0),
         (int) ($movie_result['updated'] ?? 0),
@@ -1085,6 +1100,7 @@ class Reporter {
     }
 
     $orders = Square::fetch_orders_for_date($report_date);
+    $free_windows = self::free_admission_windows(self::showings_for_date($report_date, 'live'));
     foreach ($orders as $order) {
       $order_closed_at = self::order_closed_at($order);
       if (!$order_closed_at) {
@@ -1092,7 +1108,8 @@ class Reporter {
       }
 
       foreach ((array) ($order['line_items'] ?? []) as $line_item) {
-        if (self::classify_ticket_variation($line_item) !== 'live') {
+        if (self::classify_ticket_variation($line_item) !== 'live'
+          || self::free_admission_event($order_closed_at, $free_windows)) {
           continue;
         }
 
@@ -1412,14 +1429,17 @@ class Reporter {
     }));
   }
 
-  public static function build_live_reports(string $report_date, bool $include_empty = false, bool $include_concessions = true): array {
+  public static function build_live_reports(string $report_date, bool $include_empty = false, bool $include_concessions = true, ?RefundSnapshot $refund_snapshot = null): array {
     $showings = self::showings_for_date($report_date, 'live');
     if (!$showings) {
       return [];
     }
 
     $rows = [];
+    $paid_showings = [];
+    $free_windows = self::free_admission_windows($showings);
     foreach ($showings as $showing) {
+      if (!self::is_free_event((int) $showing['id'])) $paid_showings[] = $showing;
       $stats = class_exists('\\RoxyST\\Sales') ? \RoxyST\Sales::get_showing_stats((int) $showing['id']) : [];
       $ticket_types = is_array($stats['ticket_types'] ?? null) ? $stats['ticket_types'] : [];
       $presale_qty = max(0, (int) ($stats['presale_qty'] ?? 0));
@@ -1448,7 +1468,7 @@ class Reporter {
         'door_qty' => 0,
         'group_sub_qty' => $group_sub_qty,
         'total_tickets' => $presale_qty + $online_qty + $group_sub_qty,
-        'gross_total' => round((float) ($stats['gross_revenue'] ?? 0), 2),
+        'gross_total' => self::net_showing_ticket_revenue($stats),
         'concessions_total' => 0.0,
         'source_type' => 'live_combined',
         'source_ref' => 'show_tickets+square',
@@ -1457,28 +1477,80 @@ class Reporter {
       ];
     }
 
-    foreach (Square::fetch_orders_for_date($report_date) as $order) {
+    $source_orders = Square::fetch_orders_for_date($report_date);
+    $refund_snapshot ??= RefundSnapshot::load($report_date, null, microtime(true) + 120);
+    $source_lines = [];
+    foreach ($source_orders as $order) {
+      $order_id = (string) ($order['id'] ?? '');
+      if ($order_id === '') continue;
+      foreach ((array) ($order['line_items'] ?? []) as $line_item) {
+        if (!$paid_showings || !is_array($line_item) || self::classify_ticket_variation($line_item) === 'live'
+          || !self::is_live_door_line_item($line_item, $paid_showings)) continue;
+        $uid = (string) ($line_item['uid'] ?? '');
+        $raw_quantity = $line_item['quantity'] ?? null;
+        if ($uid === '' || (!is_string($raw_quantity) && !is_int($raw_quantity) && !is_float($raw_quantity))
+          || !is_numeric($raw_quantity) || !is_finite((float) $raw_quantity)
+          || floor((float) $raw_quantity) !== (float) $raw_quantity || (int) $raw_quantity <= 0) {
+          throw new \RuntimeException('A Square live-ticket line has an invalid identity or quantity. No P&L total was calculated.');
+        }
+        $source_lines[$order_id][$uid] = [
+          'quantity' => (int) $raw_quantity,
+          'total_cents' => self::square_line_item_total_cents($line_item),
+        ];
+      }
+    }
+    $reconciliation = $refund_snapshot->reconcile_sale_day($report_date, $source_orders);
+    if (!empty($reconciliation['issues'])) {
+      throw new \RuntimeException('A Square live-ticket return could not be verified against its original ticket line. Review the return before relying on this P&L total.');
+    }
+
+    foreach ($reconciliation['orders'] as $order) {
       $order_closed_at = self::order_closed_at($order);
       if (!$order_closed_at) {
         continue;
       }
 
       foreach ((array) ($order['line_items'] ?? []) as $line_item) {
-        if (!self::is_live_door_line_item($line_item, $showings)) {
+        $free_ticket = self::classify_ticket_variation($line_item) === 'live';
+        $event_id = $free_ticket ? self::free_admission_event($order_closed_at, $free_windows) : 0;
+        if ($free_ticket ? !$event_id : (!$paid_showings || !self::is_live_door_line_item($line_item, $paid_showings))) {
           continue;
         }
 
-        $qty = isset($line_item['quantity']) ? (int) round((float) $line_item['quantity']) : 0;
+        $raw_quantity = $line_item['quantity'] ?? null;
+        if ((!is_string($raw_quantity) && !is_int($raw_quantity) && !is_float($raw_quantity))
+          || !is_numeric($raw_quantity) || !is_finite((float) $raw_quantity)
+          || floor((float) $raw_quantity) !== (float) $raw_quantity) {
+          throw new \RuntimeException('A reconciled Square live-ticket quantity is invalid. No P&L total was calculated.');
+        }
+        $qty = (int) $raw_quantity;
         if ($qty <= 0) {
           continue;
         }
 
-        $showing_id = self::matching_showing_id_for_order_time($order_closed_at, $showings);
+        if ($event_id) {
+          if (self::square_line_item_total_cents($line_item) !== 0) {
+            throw new \RuntimeException('A free admission has a nonzero Square charge. Review the ticket before refreshing Grosses.');
+          }
+          $rows[$event_id]['door_qty'] += $qty;
+          $rows[$event_id]['total_tickets'] += $qty;
+          continue;
+        }
+        $showing_id = self::matching_showing_id_for_order_time($order_closed_at, $paid_showings);
         if ($showing_id <= 0 || !isset($rows[$showing_id])) {
           continue;
         }
 
-        $line_total = self::square_line_item_total($line_item, $qty);
+        $order_id = (string) ($order['id'] ?? '');
+        $uid = (string) ($line_item['uid'] ?? '');
+        $source_line = $source_lines[$order_id][$uid] ?? null;
+        if (!is_array($source_line) || (int) ($source_line['quantity'] ?? 0) < $qty) {
+          throw new \RuntimeException('A Square live-ticket line changed during refund reconciliation. No P&L total was calculated.');
+        }
+        $source_quantity = (int) $source_line['quantity'];
+        $source_total_cents = (int) $source_line['total_cents'];
+        $retained_cents = (int) round($source_total_cents * ($qty / $source_quantity));
+        $line_total = round($retained_cents / 100, 2);
         $rows[$showing_id]['door_qty'] += $qty;
         $rows[$showing_id]['total_tickets'] += $qty;
         $rows[$showing_id]['gross_total'] = round((float) $rows[$showing_id]['gross_total'] + $line_total, 2);
@@ -1513,8 +1585,14 @@ class Reporter {
     }
 
     return array_values(array_filter($rows, static function (array $row): bool {
-      return (int) ($row['total_tickets'] ?? 0) > 0 || (float) ($row['gross_total'] ?? 0) > 0;
+      return (int) ($row['total_tickets'] ?? 0) > 0 || (float) ($row['gross_total'] ?? 0) > 0
+        || (float) ($row['concessions_total'] ?? 0) > 0;
     }));
+  }
+
+  private static function net_showing_ticket_revenue(array $stats): float {
+    $net = $stats['net_revenue'] ?? ((float) ($stats['gross_revenue'] ?? 0) - (float) ($stats['refunded_revenue'] ?? 0));
+    return round((float) $net, 2);
   }
 
   private static function build_reports_for_date_showings(string $report_date, array $showings, ?RefundSnapshot $refund_snapshot = null, bool $require_nominal_baseline = false, bool $include_concessions = true): array {
@@ -1551,10 +1629,12 @@ class Reporter {
     }
 
     $showing_prices = [];
+    $free_windows = self::free_admission_windows(self::showings_for_date($report_date, 'live'));
     foreach ($orders as $order) {
       $closed = self::order_closed_at($order);
       foreach (($order['line_items'] ?? []) as $line) {
         if (!isset($returned_lines[$order['id'] ?? ''][$line['uid'] ?? '']) || self::classify_ticket_variation($line) === '') continue;
+        if ($closed && self::classify_ticket_variation($line) === 'live' && self::free_admission_event($closed, $free_windows)) continue;
         $candidates = [];
         foreach ($showings as $showing) if ($closed && ($showing['start_at'] ?? null) instanceof \DateTimeImmutable && abs($closed->getTimestamp() - $showing['start_at']->getTimestamp()) <= 90 * 60) $candidates[] = (int) $showing['id'];
         if (count($candidates) !== 1 || !isset($reports[$candidates[0]])) throw new \RuntimeException('A refunded Square ticket cannot be uniquely linked to its original showing. Review it manually; no report was sent.');
@@ -1567,6 +1647,7 @@ class Reporter {
             if (!$remaining_closed || self::matching_showing_id_for_order_time($remaining_closed, $showings) !== $id) continue;
             foreach (($remaining_order['line_items'] ?? []) as $remaining_line) {
               $category = self::classify_ticket_variation($remaining_line);
+              if ($category === 'live' && self::free_admission_event($remaining_closed, $free_windows)) continue;
               if ($category !== '' && (float) ($remaining_line['quantity'] ?? 0) > 0) $remaining_categories[$category] = true;
             }
           }
@@ -1587,6 +1668,7 @@ class Reporter {
 
       foreach ((array) ($order['line_items'] ?? []) as $line_item) {
         $category = self::classify_ticket_variation($line_item);
+        if ($category === 'live' && self::free_admission_event($order_closed_at, $free_windows)) continue;
         if ($category === '') {
           continue;
         }
@@ -1601,7 +1683,7 @@ class Reporter {
           continue;
         }
 
-        $gross = round($qty * (float) (($showing_prices[$showing_id] ?? $prices)[$category] ?? 0), 2);
+        $gross = $category === 'live' ? 0.0 : round($qty * (float) (($showing_prices[$showing_id] ?? $prices)[$category] ?? 0), 2);
         $reports[$showing_id][$category . '_qty'] += $qty;
         $reports[$showing_id][$category . '_gross'] += $gross;
         $reports[$showing_id]['total_tickets'] += $qty;
@@ -1611,7 +1693,7 @@ class Reporter {
 
     if ($include_concessions) {
       $allocation_reports = $reports;
-      foreach (self::build_live_reports($report_date, true, false) as $live_row) {
+      foreach (self::build_live_reports($report_date, true, false, $refund_snapshot) as $live_row) {
         if ((string) ($live_row['report_date'] ?? '') !== $report_date) continue;
         $showing_id = (int) ($live_row['showing_id'] ?? 0);
         if ($showing_id > 0) {
@@ -1698,7 +1780,8 @@ class Reporter {
       return 'group';
     }
 
-    if (in_array($value, ['free', 'free ticket', 'prepaid - free', 'prepaid - free ticket'], true)) {
+    if (in_array($value, ['free', 'free ticket', 'prepaid - free', 'prepaid - free ticket'], true)
+      || ($name === 'marathon ticket' && ($line_item['total_money']['amount'] ?? null) === 0)) {
       return 'live';
     }
 
@@ -1711,7 +1794,35 @@ class Reporter {
   }
 
   private static function is_live_showing(int $post_id): bool {
-    return (string) get_post_meta($post_id, '_roxy_pricing_profile', true) === 'live_event';
+    return (string) get_post_meta($post_id, '_roxy_pricing_profile', true) === 'live_event'
+      || (self::is_free_event($post_id) && get_post_status($post_id) === 'publish');
+  }
+
+  private static function is_free_event(int $post_id): bool {
+    return $post_id > 0 && get_post_meta($post_id, '_roxy_pricing_profile', true) === 'free_event';
+  }
+
+  private static function free_admission_windows(array $showings): array {
+    $windows = [];
+    foreach ($showings as $show) {
+      $id = (int) $show['id'];
+      if (!self::is_free_event($id)) continue;
+      $start = $show['start_at'];
+      $minutes = (int) get_post_meta($id, '_roxy_duration_minutes', true);
+      $windows[$id] = [$start->modify('-90 minutes'), $start->modify('+' . ($minutes > 0 ? $minutes : 90) . ' minutes')];
+    }
+    return $windows;
+  }
+
+  // Free admissions can be entered in bulk hours after a marathon starts.
+  private static function free_admission_event(\DateTimeImmutable $closed, array $windows): int {
+    $match = 0;
+    foreach ($windows as $id => [$from, $until]) {
+      if ($closed < $from || $closed >= $until) continue;
+      if ($match) throw new \RuntimeException('Overlapping free events match a Square admission. Review the event times before refreshing Grosses.');
+      $match = $id;
+    }
+    return $match;
   }
 
   private static function showings_for_date(string $report_date, string $mode = 'movie'): array {
@@ -1922,7 +2033,7 @@ class Reporter {
     }
 
     $name = strtolower(trim((string) ($line_item['name'] ?? '')));
-    if ($name === 'tickets') {
+    if (in_array($name, ['tickets', 'sponsorship/advertising', 'sponsorship', 'advertising'], true)) {
       return false;
     }
 
@@ -2058,6 +2169,13 @@ class Reporter {
     $unmatched_cents = 0;
     $unmatched_items = [];
     foreach ($reports as $entry_id => $report) {
+      // Use the same event duration for fresh pulls and persisted-row rebalances.
+      $id = (int) ($report['showing_id'] ?? 0);
+      if (($report['_entry_kind'] ?? '') === 'live' && self::is_free_event($id)
+        && ($report['_start_at'] ?? null) instanceof \DateTimeImmutable) {
+        $minutes = (int) get_post_meta($id, '_roxy_duration_minutes', true);
+        if ($minutes > 0) $reports[$entry_id]['_free_event_end'] = $report['_start_at']->modify("+$minutes minutes");
+      }
       if (!empty($report['_is_locked'])) {
         $fixed = round((float) ($report['concessions_total'] ?? 0) * 100);
         if (!is_finite((float) ($report['concessions_total'] ?? 0)) || $fixed < 0 || $fixed > PHP_INT_MAX) throw new \RuntimeException('A locked concessions amount is invalid; review this report day manually.');
@@ -2534,6 +2652,11 @@ class Reporter {
         continue;
       }
 
+      // A marathon in progress outranks a nearby showtime, but not a reserved rental.
+      if (isset($report['_free_event_end']) && $order_closed_at >= $start_at) {
+        if ($order_closed_at < $report['_free_event_end']) $window_matches[] = (int) $entry_id;
+        continue;
+      }
       $window_start = $start_at->modify('-2 hours');
       $window_end = $start_at->modify('+2 hours');
       $order_local = $order_closed_at->setTimezone($start_at->getTimezone());
@@ -2561,6 +2684,7 @@ class Reporter {
     if ($matches) {
       return array_values(array_unique($matches));
     }
+
 
     if ($allow_single_row_fallback) {
       $dated_ids = [];
@@ -2971,6 +3095,7 @@ class Reporter {
       $show_time = (string) ($row['show_time'] ?? '');
       $ticket_gross = round((float) ($row['gross_total'] ?? 0), 2);
       $concessions = round((float) ($row['concessions_total'] ?? 0), 2);
+      $split = Store::live_financial_split($row);
       $is_test_send = $mode === 'manual-live-test';
 
       $subject = sprintf('Roxy live grosses for %s on %s', $show_title, $report_date);
@@ -2991,6 +3116,11 @@ class Reporter {
       $body .= sprintf("Group/subscriber: %s\n", number_format_i18n((int) ($row['group_sub_qty'] ?? 0)));
       $body .= sprintf("Total attendance: %s\n", number_format_i18n((int) ($row['total_tickets'] ?? 0)));
       $body .= sprintf("Ticket gross: $%s\n", number_format($ticket_gross, 2));
+      $body .= sprintf("Roxy ticket share (%s%%): $%s\n", number_format($split['roxy_share_percent'], 2), number_format($split['roxy_ticket_share'], 2));
+      $body .= sprintf("Performer ticket share: $%s\n", number_format($split['performer_ticket_share'], 2));
+      $body .= sprintf("Flat transfer to Roxy: %s$%s\n", $split['transfer_to_roxy'] > 0 ? '+' : ($split['transfer_to_roxy'] < 0 ? '-' : ''), number_format(abs($split['transfer_to_roxy']), 2));
+      $body .= sprintf("Roxy net after performer settlement (includes concessions): $%s\n", number_format($split['roxy_net'], 2));
+      $body .= sprintf("Performer net after settlement: $%s\n", number_format($split['performer_net'], 2));
       if ($include_concessions) {
         $body .= sprintf("Concessions gross: $%s\n", number_format($concessions, 2));
         $body .= sprintf("Combined gross: $%s\n", number_format($ticket_gross + $concessions, 2));
@@ -3131,7 +3261,8 @@ class Reporter {
     $filename = 'live-grosses-' . $report_date . '-' . ($safe_title !== '' ? $safe_title : 'live-show') . '.csv';
     return self::write_private_csv($filename, static function ($handle) use ($row, $include_concessions, $report_date): void {
 
-      $header = ['Report Date', 'Show Time', 'Show', 'Presale Tickets', 'Online Tickets', 'Door Tickets', 'Group/Subscriber', 'Total Attendance', 'Ticket Gross'];
+      $split = Store::live_financial_split($row);
+      $header = ['Report Date', 'Show Time', 'Show', 'Presale Tickets', 'Online Tickets', 'Door Tickets', 'Group/Subscriber', 'Total Attendance', 'Ticket Gross', 'Roxy Share Percent', 'Roxy Ticket Share', 'Performer Ticket Share', 'Flat Transfer to Roxy', 'Roxy Net (incl. concessions)', 'Performer Net'];
       $record = [
         $report_date,
         (string) ($row['show_time'] ?? ''),
@@ -3142,6 +3273,12 @@ class Reporter {
         (int) ($row['group_sub_qty'] ?? 0),
         (int) ($row['total_tickets'] ?? 0),
         '$' . number_format((float) ($row['gross_total'] ?? 0), 2, '.', ''),
+        number_format($split['roxy_share_percent'], 2, '.', '') . '%',
+        '$' . number_format($split['roxy_ticket_share'], 2, '.', ''),
+        '$' . number_format($split['performer_ticket_share'], 2, '.', ''),
+        '$' . number_format($split['transfer_to_roxy'], 2, '.', ''),
+        '$' . number_format($split['roxy_net'], 2, '.', ''),
+        '$' . number_format($split['performer_net'], 2, '.', ''),
       ];
 
       if ($include_concessions) {

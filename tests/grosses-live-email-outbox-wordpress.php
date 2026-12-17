@@ -18,6 +18,15 @@ namespace RoxyGrosses {
   final class Store {
     public static array $logs = [];
     public static function insert_log(...$args): int { self::$logs[] = $args; return 1; }
+    public static function live_financial_split(array $row): array {
+      $gross = round((float) ($row['gross_total'] ?? 0), 2);
+      $concessions = round((float) ($row['concessions_total'] ?? 0), 2);
+      $share_percent = (float) ($row['roxy_ticket_share_percent'] ?? 100);
+      $transfer = (string) ($row['settlement_type'] ?? 'none') === 'flat' ? round((float) ($row['settlement_value'] ?? 0), 2) : 0.0;
+      $roxy_share = round($gross * $share_percent / 100, 2);
+      $performer_share = round($gross - $roxy_share, 2);
+      return ['ticket_gross' => $gross, 'concessions_gross' => $concessions, 'roxy_share_percent' => $share_percent, 'roxy_ticket_share' => $roxy_share, 'performer_ticket_share' => $performer_share, 'transfer_to_roxy' => $transfer, 'roxy_net' => round($roxy_share + $transfer + $concessions, 2), 'performer_net' => round($performer_share - $transfer, 2)];
+    }
   }
 }
 
@@ -89,6 +98,9 @@ namespace {
       'total_tickets' => 10,
       'gross_total' => 125.50,
       'concessions_total' => 17.25,
+      'roxy_ticket_share_percent' => '60',
+      'settlement_type' => 'none',
+      'settlement_value' => '0',
     ];
 
     $first = $method->invoke(null, $row, $recipients, true, 'manual-live-email');
@@ -97,6 +109,10 @@ namespace {
     $first_outbox = \RoxyGrosses\EmailOutbox::find($first_key);
     $check(!empty($first['success']) && count($mail_calls) === 1, 'live report sends once through intercepted WordPress mail');
     $check(($mail_calls[0]['to'] ?? null) === $recipients, 'live report uses only the configured live-report recipient');
+    $check(str_contains((string) ($mail_calls[0]['message'] ?? ''), 'Roxy ticket share (60.00%): $75.30')
+      && str_contains((string) ($mail_calls[0]['message'] ?? ''), 'Performer ticket share: $50.20')
+      && str_contains((string) ($mail_calls[0]['message'] ?? ''), 'Roxy net after performer settlement (includes concessions): $92.55')
+      && str_contains((string) ($mail_calls[0]['message'] ?? ''), 'Performer net after settlement: $50.20'), 'live report email includes both ticket shares and net amounts');
     $check(($first_outbox['status'] ?? '') === 'accepted', 'live report records accepted status in the real outbox');
 
     $duplicate = $method->invoke(null, $row, $recipients, true, 'manual-live-email');

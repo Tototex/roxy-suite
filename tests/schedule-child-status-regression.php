@@ -137,9 +137,14 @@ namespace {
     $source=reset_schedule_fixture('publish',true);
     \RoxyST\CPT::save($source->ID,$source);
     check_schedule(count($GLOBALS['schedule_insert_args'])===2,'two child rows should be inserted');
+    foreach ($GLOBALS['schedule_insert_args'] as $i=>$args) {
+      $id=8001+$i;
+      check_schedule((int)($GLOBALS['schedule_meta'][$id]['_roxy_capacity']??0)===100,'each generated showing retains the entered seat capacity');
+    }
     check_schedule($GLOBALS['schedule_insert_args'][0]['post_status']==='publish' && $GLOBALS['schedule_insert_args'][1]['post_status']==='publish','authorized publish source should publish children');
     check_schedule($GLOBALS['schedule_nested_save_calls']===2,'insert should invoke child save callback');
     check_schedule(($GLOBALS['schedule_meta'][$source->ID]['_roxy_schedule_generated']??'')==='1','successful batch should be marked generated');
+    check_schedule(!isset($GLOBALS['schedule_meta'][$source->ID]['_roxy_pending_schedule']), 'successful schedule clears retained input');
   });
 
   schedule_test('nonpublic source statuses never create published children', function() {
@@ -171,6 +176,9 @@ namespace {
       check_schedule(!isset($GLOBALS['schedule_meta'][$source->ID]['_roxy_schedule_generated']),'failed child insert must not mark schedule generated');
       check_schedule(count($GLOBALS['schedule_deleted'])===1,'earlier child from a failed batch should be removed');
       check_schedule($GLOBALS['schedule_nested_save_calls']===1,'recursion guard should prevent child save from generating descendants');
+      $pending=json_decode($GLOBALS['schedule_meta'][$source->ID]['_roxy_pending_schedule']??'',true);
+      check_schedule(count($pending??[])===3 && $pending[2]['start']==='2031-06-03T14:00','failed generation retains all original schedule rows');
+      check_schedule(!empty($GLOBALS['schedule_meta'][$source->ID]['_roxy_schedule_error']),'failed generation retains a visible metabox error');
     }
   });
 

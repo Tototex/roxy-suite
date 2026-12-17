@@ -140,6 +140,10 @@ class Roxy_Arcade {
 
   public static function render_shortcode() {
     ob_start(); ?>
+    <section aria-label="Final Cut dungeon game" style="border:1px solid #ad925d;background:#15242d;color:#efe7d4;padding:24px;margin-bottom:24px;border-radius:8px;display:flex;align-items:center;justify-content:space-between;gap:20px;flex-wrap:wrap">
+      <div><span style="font:11px monospace;letter-spacing:2px;color:#e0bc78">NEW / PLAYABLE PROTOTYPE</span><h2 style="font:32px Georgia,serif;color:#efe7d4;margin:8px 0">Final Cut: The Midnight Lot</h2><p style="margin:0;color:#b7c7c8">Five classes. Fifteen haunted movie sets. A Hollywood dungeon crawler with account saves.</p></div>
+      <a style="background:#e0bc78;color:#17232a;padding:14px 22px;border-radius:5px;font-weight:bold;text-decoration:none" href="<?php echo esc_url(add_query_arg('roxy_game', 'final-cut', get_permalink())); ?>">Enter the backlot →</a>
+    </section>
     <div class="roxy-arcade">
       <div class="roxy-arcade__left">
         <div class="roxy-arcade__header">
@@ -1082,3 +1086,5 @@ class Roxy_Arcade {
 }
 
 Roxy_Arcade::init();
+
+require_once __DIR__ . '/final-cut/final-cut.php';

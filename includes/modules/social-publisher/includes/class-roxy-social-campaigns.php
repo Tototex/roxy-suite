@@ -4,8 +4,29 @@ namespace RoxySocial;
 if (!defined('ABSPATH')) exit;
 
 final class Campaigns {
+    public static function default_post_time(\DateTimeImmutable $day, array $showings, bool $event): \DateTimeImmutable {
+        if (!$event) return $day->setTime(10, 0);
+        $times = array_filter(array_map(static fn($p) => self::local_timestamp((string) get_post_meta($p->ID, '_roxy_start', true)), $showings));
+        $today = array_filter($times, static fn($stamp) => wp_date('Y-m-d', $stamp, wp_timezone()) === $day->format('Y-m-d'));
+        $slot = $day->setTime($today ? 8 : 17, 0);
+        return $today && min($today) <= $slot->getTimestamp()
+            ? (new \DateTimeImmutable('@' . (min($today) - 3600)))->setTimezone(wp_timezone()) : $slot;
+    }
+
+    /** Only remove a time suffix when it agrees with the actual showing time. */
+    public static function campaign_title($post): string {
+        $title = trim((string) $post->post_title);
+        if (!preg_match('/^(.*?)\s+(?:-|\x{2013}|\x{2014})\s+(\d{1,2}:\d{2})$/u', $title, $match)) return $title;
+        $stamp = self::local_timestamp((string) get_post_meta($post->ID, '_roxy_start', true));
+        if (!$stamp || wp_date('H:i', $stamp, wp_timezone()) !== str_pad($match[2], 5, '0', STR_PAD_LEFT)) return $title;
+        return trim($match[1]) ?: $title;
+    }
+
     public static function init(): void {
         add_action('save_post_roxy_showing', [__CLASS__, 'showing_saved'], 50, 2);
+        add_action('added_post_meta', [__CLASS__, 'showtime_saved'], 10, 4);
+        add_action('updated_post_meta', [__CLASS__, 'showtime_saved'], 10, 4);
+        add_action('roxy_social_generate_showing_campaign', [__CLASS__, 'generate_for_showing']);
         add_action('roxy_social_auto_assign_media', [__CLASS__, 'auto_assign_media'], 10, 3);
         add_action('roxy_social_auto_assign_asset', [__CLASS__, 'auto_assign_asset'], 10, 5);
     }
@@ -16,10 +37,21 @@ final class Campaigns {
         self::generate_for_showing($post_id);
     }
 
+    /** Builder/duplicate inserts fire save_post before their showtime metadata exists. */
+    public static function showtime_saved($meta_id, int $post_id, string $key, $value): void {
+        if ($key !== '_roxy_start' || !is_string($value) || $value === '') return;
+        $post = get_post($post_id);
+        if (!$post || $post->post_type !== 'roxy_showing' || $post->post_status !== 'publish') return;
+        $args = [$post_id];
+        if (!wp_next_scheduled('roxy_social_generate_showing_campaign', $args)) {
+            wp_schedule_single_event(time() + 30, 'roxy_social_generate_showing_campaign', $args);
+        }
+    }
+
     public static function generate_for_showing(int $post_id): void {
         $source = get_post($post_id);
         if (!$source || $source->post_type !== 'roxy_showing' || $source->post_status !== 'publish') return;
-        $title = trim((string) $source->post_title);
+        $title = self::campaign_title($source);
         $start = (string) get_post_meta($post_id, '_roxy_start', true);
         if ($title === '' || $start === '') return;
         $timestamp = self::local_timestamp($start);
@@ -47,10 +79,11 @@ final class Campaigns {
         ]);
         $showings = [];
         foreach ($posts as $showing) {
-            if (strcasecmp(trim($showing->post_title), $title) !== 0) continue;
+            if (strcasecmp(self::campaign_title($showing), $title) !== 0) continue;
             $showings[] = $showing;
         }
         if (!$showings) return;
+        $post_id = (int) $showings[0]->ID;
 
         $campaign_key = sanitize_title($title) . '-' . $friday->format('Ymd');
         $media_url = get_the_post_thumbnail_url($post_id, 'large') ?: '';
@@ -62,8 +95,9 @@ final class Campaigns {
             ['sat', 1, 'Now playing', false],
             ['sun', 2, 'Today at the Roxy', false],
         ];
+        $event = in_array(get_post_meta($post_id, '_roxy_pricing_profile', true), ['live_event', 'free_event'], true);
         foreach ($templates as [$key, $offset, $heading, $trailer_post]) {
-            $scheduled = $friday->modify($offset . ' days')->setTime(10, 0);
+            $scheduled = self::default_post_time($friday->modify($offset . ' days'), $showings, $event);
             $post_key = $campaign_key . '-' . $key;
             $remaining = array_values(array_filter($showings, static function ($showing) use ($scheduled): bool {
                 $stamp = self::local_timestamp((string) get_post_meta($showing->ID, '_roxy_start', true));
@@ -71,7 +105,12 @@ final class Campaigns {
             }));
             $day_times = self::format_showtimes($remaining);
             if ($day_times === '') continue;
-            $text = $heading . ":\n\n" . $title . "\n\nShowtimes:\n" . $day_times . "\n\nTickets: " . get_permalink($post_id);
+            $first = self::local_timestamp((string) get_post_meta($remaining[0]->ID, '_roxy_start', true));
+            $effective_heading = $heading === 'Now playing' && wp_date('Y-m-d', $first, wp_timezone()) > $scheduled->format('Y-m-d')
+                ? 'Coming this weekend' : $heading;
+            $text = $event
+                ? $effective_heading . ":\n\n" . $title . "\n\nShowtimes:\n" . $day_times . "\n\nTickets: " . get_permalink($post_id)
+                : $effective_heading . ":\n\n" . $title . "\n\n" . $day_times . self::ticket_link_footer();
             Store::upsert([
                 'campaign_key' => $campaign_key,
                 'post_key' => $post_key,
@@ -91,11 +130,16 @@ final class Campaigns {
         if ($campaign_key === '' || $title === '' || !Hangar::has_credentials()) return;
         $assets = array_values(array_filter(Hangar::search($title), static function (array $asset) use ($title): bool {
             if (!self::asset_matches_title($asset, $title)) return false;
-            $filename = strtolower((string) ($asset['filename'] ?? ''));
-            $type = strtolower((string) ($asset['asset_category'] ?? '') . ' ' . (string) ($asset['file_type'] ?? ''));
-            return strpos($type, 'video') !== false || (bool) preg_match('/\.(mp4|mov|m4v|webm)$/i', $filename);
+            // Prefer publish-ready MP4 assets rather than platform-sensitive MOV files.
+            return (bool) preg_match('/\.mp4$/i', (string) ($asset['filename'] ?? ''));
         }));
         if (!$assets) return;
+        $trailers = array_values(array_filter($assets, static function (array $asset): bool {
+            $category = trim((string) ($asset['asset_category'] ?? ''));
+            $filename = (string) ($asset['filename'] ?? '');
+            return preg_match('/^trailers?$/i', $category) || preg_match('/(?:^|[^a-z0-9])(?:official[-_ ]?)?(?:trailer|trlr)(?=[^a-z0-9]|\d|$)/i', $filename);
+        }));
+        if ($trailers) $assets = $trailers;
         usort($assets, static function (array $left, array $right): int {
             $left_vertical = self::looks_vertical($left) ? 0 : 1;
             $right_vertical = self::looks_vertical($right) ? 0 : 1;
@@ -111,7 +155,8 @@ final class Campaigns {
             $same_showing = in_array($showing_id, $showing_ids, true);
             if (!$same_showing && $showing_ids) {
                 foreach ($showing_ids as $existing_showing_id) {
-                    if (strcasecmp(trim((string) get_the_title($existing_showing_id)), trim($title)) === 0) {
+                    $existing_post = get_post($existing_showing_id);
+                    if ($existing_post && strcasecmp(self::campaign_title($existing_post), trim($title)) === 0) {
                         $same_showing = true;
                         break;
                     }
@@ -122,6 +167,7 @@ final class Campaigns {
         $used_in_campaign = [];
         $delay = 10;
         foreach ($drafts as $draft) {
+            if ((string) ($draft['media_type'] ?? '') !== 'video_link') continue;
             if (!in_array((string) $draft['status'], ['draft', 'needs_review'], true) || !empty($draft['hangar_asset_id'])) continue;
             $selected = null;
             foreach ($assets as $asset) {
@@ -170,7 +216,7 @@ final class Campaigns {
 
     private static function looks_vertical(array $asset): bool {
         $text = strtolower(implode(' ', [(string) ($asset['filename'] ?? ''), (string) ($asset['asset_name'] ?? ''), (string) ($asset['description'] ?? '')]));
-        return (bool) preg_match('/9x16|vertical|portrait|1080x1920|1080x1350|4x5/', $text);
+        return (bool) preg_match('/9x16|vertical|vertskin|portrait|1080x1920|1080x1350|4x5/', $text);
     }
 
     public static function asset_matches_title(array $asset, string $title): bool {
@@ -179,7 +225,8 @@ final class Campaigns {
         $full = $normalize($title);
         if ($full !== '' && strpos($normalize($text), $full) !== false) return true;
         $words = preg_split('/\s+/', trim($title));
-        foreach ([$words, array_values(array_filter($words, static fn(string $word): bool => !in_array(strtolower($word), ['the', 'a', 'an'], true))), array_values(array_filter($words, static fn(string $word): bool => !in_array(strtolower($word), ['of', 'the', 'and', 'a', 'an'], true)))] as $parts) {
+        foreach ([[], ['the', 'a', 'an'], ['the', 'a', 'an', 'and'], ['of', 'the', 'and', 'a', 'an']] as $ignored) {
+            $parts = array_filter($words, static fn(string $word): bool => !in_array(strtolower($word), $ignored, true));
             $initials = implode('', array_map(static fn(string $word): string => substr($word, 0, 1), $parts));
             if (strlen($initials) >= 3 && preg_match('/(?:^|[^a-z0-9])' . preg_quote($initials, '/') . '(?:$|[^a-z0-9])/i', $text)) return true;
         }
@@ -210,7 +257,7 @@ final class Campaigns {
         foreach ($ids as $id) {
             $post = get_post($id);
             if (!$post || $post->post_type !== 'roxy_showing' || $post->post_status !== 'publish') throw new \RuntimeException('A referenced showing is no longer published.');
-            $show_title = trim((string) $post->post_title);
+            $show_title = self::campaign_title($post);
             if ($show_title === '' || ($title !== null && strcasecmp($title, $show_title) !== 0)) throw new \RuntimeException('The showing titles do not match.');
             $title = $show_title;
             $stamp = self::local_timestamp((string) get_post_meta($id, '_roxy_start', true));
@@ -224,7 +271,31 @@ final class Campaigns {
         return $rows;
     }
 
-    /** Advisory only: caption schedule text must never prevent an otherwise valid post. */
+    private static function ticket_link_footer(): string {
+        return "\n\nTickets:\n" . home_url('/tickets/');
+    }
+
+    public static function movie_ticket_footer(array $showtimes): string {
+        $timezone = wp_timezone();
+        $lines = array_map(static fn(array $row): string => wp_date('D, M j \\a\\t g:i A', $row['timestamp'], $timezone), $showtimes);
+        return implode("\n", $lines) . self::ticket_link_footer();
+    }
+
+    public static function facebook_movie_caption_is_ready(array $draft): bool {
+        $references = trim((string) ($draft['showing_ids'] ?? ''));
+        if ($references === '') return true;
+
+        $first_showing = (int) explode(',', $references, 2)[0];
+        $profile = get_post_meta($first_showing, '_roxy_pricing_profile', true);
+        if (in_array($profile, ['live_event', 'free_event'], true)) return true;
+
+        $ticket_url = preg_quote(home_url('/tickets/'), '~');
+        $caption = (string) ($draft['post_text'] ?? '');
+        return self::verified_caption_schedule($draft)
+            && preg_match('~(?:^|\n)Tickets:[ \t]*(?:\r?\n[ \t]*)?' . $ticket_url . '[ \t]*(?:\r?\n|$)~i', $caption) === 1;
+    }
+
+    /** Advisory schedule warning for the editor. Facebook movie delivery also checks the required fields. */
     public static function caption_schedule_warning(array $draft): string {
         if (($draft['campaign_key'] ?? '') === 'manual' && empty($draft['showing_ids'])) return '';
         $claims = [];

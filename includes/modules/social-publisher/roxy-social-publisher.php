@@ -14,6 +14,12 @@ require_once __DIR__ . '/includes/class-roxy-social-meta.php';
 require_once __DIR__ . '/includes/class-roxy-social-publisher.php';
 require_once __DIR__ . '/includes/class-roxy-social-facebook-stories.php';
 require_once __DIR__ . '/includes/class-roxy-social-ai.php';
+require_once __DIR__ . '/includes/class-roxy-social-google.php';
+require_once __DIR__ . '/includes/class-roxy-social-google-queue.php';
+require_once __DIR__ . '/includes/class-roxy-social-google-admin.php';
+require_once __DIR__ . '/includes/class-roxy-social-unified.php';
+require_once __DIR__ . '/includes/class-roxy-social-tracking.php';
+require_once __DIR__ . '/includes/class-roxy-social-insights.php';
 add_action('admin_init',['\\RoxySocial\\Secrets','migrate_legacy_options'],1);
 
 add_action('plugins_loaded', function () {
@@ -27,6 +33,9 @@ add_action('plugins_loaded', function () {
     }
     \RoxySocial\Campaigns::init();
     \RoxySocial\Admin::init();
+    \RoxySocial\GoogleAdmin::init();
+    \RoxySocial\Tracking::init();
+    \RoxySocial\Insights::init();
     \RoxySocial\AI::init();
     add_filter('pre_delete_attachment', ['\\RoxySocial\\Hangar', 'preserve_video_thumbnail_before_delete'], 10, 3);
     add_action('roxy_social_cleanup_video_poster', ['\\RoxySocial\\Hangar', 'retry_video_thumbnail_cleanup'], 10, 2);

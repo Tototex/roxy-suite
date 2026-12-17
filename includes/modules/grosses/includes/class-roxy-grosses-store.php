@@ -23,7 +23,7 @@ class Store {
   public const REFUND_REVIEW_TABLE = 'roxy_grosses_refund_reviews';
   public const REFUND_WEBHOOK_TABLE = 'roxy_grosses_refund_webhook_events';
   public const UNMATCHED_CONCESSION_TABLE = 'roxy_grosses_unmatched_concessions';
-  public const SCHEMA_VERSION = 'verified-4';
+  public const SCHEMA_VERSION = 'verified-6';
   private static ?bool $refund_review_schema_exists = null;
   private static int $refund_review_lock_depth = 0;
   private const METADATA_ENRICH_HOOK = 'roxy_grosses_enrich_movie_metadata';
@@ -301,6 +301,9 @@ class Store {
       total_tickets INT UNSIGNED NOT NULL DEFAULT 0,
       gross_total DECIMAL(12,2) NOT NULL DEFAULT 0.00,
       concessions_total DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      roxy_ticket_share_percent DECIMAL(5,2) NOT NULL DEFAULT 100.00,
+      settlement_type VARCHAR(16) NOT NULL DEFAULT 'none',
+      settlement_value DECIMAL(9,4) NOT NULL DEFAULT 0.0000,
       source_type VARCHAR(32) NOT NULL DEFAULT '',
       source_ref VARCHAR(64) NOT NULL DEFAULT '',
       notes TEXT NULL,
@@ -590,8 +593,11 @@ class Store {
       }
     }
     $presale_ready = self::ensure_live_presale_column();
+    $settlement_ready = self::ensure_live_settlement_columns();
+    $share_ready = self::ensure_live_ticket_share_column();
+    $deal_migrated = $share_ready && self::migrate_legacy_live_deals();
     $row_locks_ready = self::ensure_row_lock_columns();
-    if (!$presale_ready || !$row_locks_ready) {
+    if (!$presale_ready || !$settlement_ready || !$share_ready || !$deal_migrated || !$row_locks_ready) {
       self::report_schema_upgrade_failure('Grosses database columns could not be upgraded. Reporting may be incomplete; the upgrade will retry automatically. Check database/storage health.');
       return false;
     }
@@ -616,7 +622,7 @@ class Store {
     $range_end = (new \DateTimeImmutable($date_to . ' 00:00:00', $report_timezone))->modify('+1 day')->setTimezone($site_timezone)->format('Y-m-d H:i:s');
     $table = self::rental_entries_table_name();
     $rows = $wpdb->get_results($wpdb->prepare(
-      "SELECT b.id,b.status,b.reserved_start_at,r.report_date AS existing_report_date,r.is_locked AS existing_is_locked FROM `{$source}` AS b LEFT JOIN `{$table}` AS r ON r.source_type = %s AND r.source_ref = CONCAT('booking:', b.id) WHERE b.visibility = %s AND ((b.reserved_start_at >= %s AND b.reserved_start_at < %s) OR (r.report_date >= %s AND r.report_date <= %s) OR (LOWER(TRIM(b.status)) IN (%s, %s) AND r.id IS NOT NULL)) ORDER BY b.id ASC",
+      "SELECT b.id,b.status,b.reserved_start_at,r.report_date AS existing_report_date,r.is_locked AS existing_is_locked FROM `{$source}` AS b LEFT JOIN `{$table}` AS r ON r.source_type = %s AND r.source_ref = CONCAT('booking:', b.id) WHERE (b.visibility = %s OR LOWER(TRIM(b.status)) = 'confirmed' OR r.id IS NOT NULL) AND ((b.reserved_start_at >= %s AND b.reserved_start_at < %s) OR (r.report_date >= %s AND r.report_date <= %s) OR (LOWER(TRIM(b.status)) IN (%s, %s) AND r.id IS NOT NULL)) ORDER BY b.id ASC",
       'event_booking', 'private', $range_start, $range_end, $date_from, $date_to, 'cancelled', 'canceled'
     ), ARRAY_A);
     if ($wpdb->last_error !== '' || !is_array($rows)) throw new \RuntimeException('Could not preview private booking dates for rental synchronization.');
@@ -658,8 +664,8 @@ class Store {
     $range_end = (new \DateTimeImmutable($date_to . ' 00:00:00', $report_timezone))->modify('+1 day')->setTimezone($site_timezone)->format('Y-m-d H:i:s');
     $table = self::rental_entries_table_name();
     $bookings = $wpdb->get_results($wpdb->prepare(
-      "SELECT b.* FROM `{$source}` AS b WHERE b.visibility = %s AND ((b.reserved_start_at >= %s AND b.reserved_start_at < %s) OR EXISTS (SELECT 1 FROM `{$table}` AS r WHERE r.source_type = %s AND r.source_ref = CONCAT('booking:', b.id) AND (r.report_date >= %s AND r.report_date <= %s OR LOWER(TRIM(b.status)) IN (%s, %s)))) ORDER BY b.reserved_start_at ASC, b.id ASC",
-      'private', $range_start, $range_end, 'event_booking', $date_from, $date_to, 'cancelled', 'canceled'
+      "SELECT b.* FROM `{$source}` AS b LEFT JOIN `{$table}` AS r ON r.source_type = %s AND r.source_ref = CONCAT('booking:', b.id) WHERE (b.visibility = %s OR LOWER(TRIM(b.status)) = 'confirmed' OR r.id IS NOT NULL) AND ((b.reserved_start_at >= %s AND b.reserved_start_at < %s) OR (r.report_date >= %s AND r.report_date <= %s) OR (LOWER(TRIM(b.status)) IN (%s, %s) AND r.id IS NOT NULL)) ORDER BY b.reserved_start_at ASC, b.id ASC",
+      'event_booking', 'private', $range_start, $range_end, $date_from, $date_to, 'cancelled', 'canceled'
     ), ARRAY_A);
     if ($wpdb->last_error !== '' || !is_array($bookings)) {
       $detail = $wpdb->last_error !== '' ? ' Database error: ' . sanitize_text_field((string) $wpdb->last_error) : '';
@@ -684,7 +690,9 @@ class Store {
       $event_title = trim((string) (($booking['event_format'] ?? '') === 'movie' ? ($booking['movie_title'] ?? '') : ($booking['live_description'] ?? '')));
       $title_context = $company !== '' ? $company : ($event_title !== '' ? $event_title : trim((string) ($booking['customer_first_name'] ?? '') . ' ' . (string) ($booking['customer_last_name'] ?? '')));
       $title_context = $title_context !== '' ? $title_context : 'Booking ' . $booking_id;
-      $rental_title = sanitize_text_field('Private Rental - ' . $title_context);
+      // Visibility controls who can attend, not whether this is a rental.
+      $rental_type = ($booking['visibility'] ?? '') === 'public' ? 'Public Rental' : 'Private Rental';
+      $rental_title = sanitize_text_field($rental_type . ' - ' . $title_context);
       $rental_title = function_exists('mb_substr') ? mb_substr($rental_title, 0, 190) : substr($rental_title, 0, 190);
       $customer_name = sanitize_text_field(trim((string) ($booking['customer_first_name'] ?? '') . ' ' . (string) ($booking['customer_last_name'] ?? '')));
       $invoice_status = sanitize_text_field((string) ($booking['invoice_status'] ?? ''));
@@ -698,7 +706,7 @@ class Store {
         'report_date' => $report_date,
         'rental_title' => $rental_title,
         'normalized_title' => self::normalize_title($rental_title),
-        'rental_type' => 'Private Rental',
+        'rental_type' => $rental_type,
         'show_time' => $doors_dt && $doors_dt->format('Y-m-d H:i:s') === $doors_raw
           ? $doors_dt->setTimezone($report_timezone)->format('g:i A')
           : $start_dt->setTimezone($report_timezone)->format('g:i A'),
@@ -993,6 +1001,82 @@ class Store {
     if ($wpdb->last_error !== '') return false;
     if ($wpdb->query("ALTER TABLE {$table} ADD presale_qty INT UNSIGNED NOT NULL DEFAULT 0 AFTER theater_name") === false) return false;
     return (bool) $wpdb->get_var("SHOW COLUMNS FROM {$table} LIKE 'presale_qty'") && $wpdb->last_error === '';
+  }
+
+  private static function ensure_live_settlement_columns(): bool {
+    global $wpdb;
+    $table = self::live_entries_table_name();
+    $columns = [
+      'settlement_type' => "VARCHAR(16) NOT NULL DEFAULT 'none'",
+      'settlement_value' => 'DECIMAL(9,4) NOT NULL DEFAULT 0.0000',
+    ];
+    foreach ($columns as $name => $definition) {
+      $column = $wpdb->get_var($wpdb->prepare("SHOW COLUMNS FROM {$table} LIKE %s", $name));
+      if ($wpdb->last_error !== '') return false;
+      if (!$column && $wpdb->query("ALTER TABLE {$table} ADD {$name} {$definition}") === false) return false;
+      if (!$wpdb->get_var($wpdb->prepare("SHOW COLUMNS FROM {$table} LIKE %s", $name)) || $wpdb->last_error !== '') return false;
+    }
+    return true;
+  }
+
+  private static function ensure_live_ticket_share_column(): bool {
+    global $wpdb;
+    $table = self::live_entries_table_name();
+    $column = $wpdb->get_var($wpdb->prepare("SHOW COLUMNS FROM {$table} LIKE %s", 'roxy_ticket_share_percent'));
+    if ($wpdb->last_error !== '') return false;
+    if (!$column && $wpdb->query("ALTER TABLE {$table} ADD roxy_ticket_share_percent DECIMAL(5,2) NOT NULL DEFAULT 100.00") === false) return false;
+    return (bool) $wpdb->get_var($wpdb->prepare("SHOW COLUMNS FROM {$table} LIKE %s", 'roxy_ticket_share_percent')) && $wpdb->last_error === '';
+  }
+
+  private static function migrate_legacy_live_deals(): bool {
+    global $wpdb;
+    $option = 'roxy_grosses_live_deal_share_migrated';
+    if (get_option($option, '') === '1') return true;
+    $table = self::live_entries_table_name();
+    $result = $wpdb->query("UPDATE {$table} SET roxy_ticket_share_percent = CASE WHEN settlement_type = 'percent' THEN GREATEST(0, LEAST(100, CASE WHEN settlement_value > 0 THEN settlement_value ELSE 100 + settlement_value END)) ELSE 100 END, settlement_value = CASE WHEN settlement_type = 'percent' THEN 0 ELSE settlement_value END, settlement_type = CASE WHEN settlement_type = 'percent' THEN 'none' ELSE settlement_type END");
+    if ($result === false || $wpdb->last_error !== '') return false;
+    return update_option($option, '1', false);
+  }
+
+  public static function live_settlement_amount(array $row): float {
+    $split = self::live_financial_split($row);
+    return round($split['roxy_ticket_share'] + $split['transfer_to_roxy'] - $split['ticket_gross'], 2);
+  }
+
+  public static function normalize_live_settlement_terms($type, $value): array {
+    $type = in_array((string) $type, ['none', 'percent', 'flat'], true) ? (string) $type : 'none';
+    $value = is_numeric($value) ? (float) $value : 0.0;
+    if ($type === 'percent') return ['settlement_type' => $type, 'settlement_value' => round(max(-100, min(100, $value)), 4)];
+    if ($type === 'flat') return ['settlement_type' => $type, 'settlement_value' => round(max(-99999.99, min(99999.99, $value)), 2)];
+    return ['settlement_type' => 'none', 'settlement_value' => 0.0];
+  }
+
+  public static function live_financial_split(array $row): array {
+    $ticket_gross = round((float) ($row['gross_total'] ?? 0), 2);
+    $concessions_gross = round((float) ($row['concessions_total'] ?? 0), 2);
+    if (array_key_exists('roxy_ticket_share_percent', $row)) {
+      $share_percent = max(0, min(100, (float) $row['roxy_ticket_share_percent']));
+    } elseif ((string) ($row['settlement_type'] ?? 'none') === 'percent') {
+      $legacy_percent = (float) ($row['settlement_value'] ?? 0);
+      $share_percent = max(0, min(100, $legacy_percent > 0 ? $legacy_percent : 100 + $legacy_percent));
+    } else {
+      $share_percent = 100.0;
+    }
+    $transfer = (string) ($row['settlement_type'] ?? 'none') === 'flat'
+      ? round((float) ($row['settlement_value'] ?? 0), 2)
+      : 0.0;
+    $roxy_ticket_share = round($ticket_gross * $share_percent / 100, 2);
+    $performer_ticket_share = round($ticket_gross - $roxy_ticket_share, 2);
+    return [
+      'ticket_gross' => $ticket_gross,
+      'concessions_gross' => $concessions_gross,
+      'roxy_share_percent' => $share_percent,
+      'roxy_ticket_share' => $roxy_ticket_share,
+      'performer_ticket_share' => $performer_ticket_share,
+      'transfer_to_roxy' => $transfer,
+      'roxy_net' => round($roxy_ticket_share + $transfer + $concessions_gross, 2),
+      'performer_net' => round($performer_ticket_share - $transfer, 2),
+    ];
   }
 
   public static function maybe_backfill_history(): void {
@@ -2368,6 +2452,27 @@ class Store {
     }
 
     $show_title = sanitize_text_field((string) ($data['show_title'] ?? $existing['show_title']));
+    $has_split_fields = array_key_exists('roxy_ticket_share_percent', $data);
+    if ($has_split_fields) {
+      $share_percent = is_numeric($data['roxy_ticket_share_percent'])
+        ? round(max(0, min(100, (float) $data['roxy_ticket_share_percent'])), 2)
+        : 100.0;
+      $settlement = self::normalize_live_settlement_terms('flat', $data['settlement_value'] ?? 0);
+      if (abs((float) $settlement['settlement_value']) < 0.005) $settlement = ['settlement_type' => 'none', 'settlement_value' => 0.0];
+    } else {
+      $settlement = self::normalize_live_settlement_terms(
+        $data['settlement_type'] ?? $existing['settlement_type'] ?? 'none',
+        $data['settlement_value'] ?? $existing['settlement_value'] ?? 0
+      );
+      $share_percent = is_numeric($existing['roxy_ticket_share_percent'] ?? null)
+        ? max(0, min(100, (float) $existing['roxy_ticket_share_percent']))
+        : 100.0;
+      if ($settlement['settlement_type'] === 'percent') {
+        $legacy_percent = (float) $settlement['settlement_value'];
+        $share_percent = max(0, min(100, $legacy_percent > 0 ? $legacy_percent : 100 + $legacy_percent));
+        $settlement = ['settlement_type' => 'none', 'settlement_value' => 0.0];
+      }
+    }
     $payload = [
       'updated_at' => current_time('mysql'),
       'report_date' => sanitize_text_field((string) ($data['report_date'] ?? $existing['report_date'])),
@@ -2381,6 +2486,9 @@ class Store {
       'total_tickets' => max(0, (int) ($data['total_tickets'] ?? $existing['total_tickets'])),
       'gross_total' => round((float) ($data['gross_total'] ?? $existing['gross_total']), 2),
       'concessions_total' => round((float) ($data['concessions_total'] ?? $existing['concessions_total']), 2),
+      'roxy_ticket_share_percent' => $share_percent,
+      'settlement_type' => $settlement['settlement_type'],
+      'settlement_value' => $settlement['settlement_value'],
       'notes' => isset($data['notes']) ? sanitize_text_field((string) $data['notes']) : (string) ($existing['notes'] ?? ''),
     ];
 

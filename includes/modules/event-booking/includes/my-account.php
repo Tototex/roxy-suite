@@ -129,11 +129,18 @@ function roxy_eb_register_my_account_endpoints() {
     });
 }
 
+function roxy_eb_verified_booking_email(WP_User $user): string {
+    $service = \Automattic\WooCommerce\Internal\CustomerEmailVerification\EmailVerificationService::class;
+    if (!$user->ID || !function_exists('wc_get_container') || !class_exists($service)) return '';
+    return wc_get_container()->get($service)->is_verified($user->ID) ? $user->user_email : '';
+}
+
 function roxy_eb_booking_owned_by_current_user($booking): bool {
     if (!is_array($booking) || !is_user_logged_in()) return false;
-    $user = wp_get_current_user();
-    $email = $user ? $user->user_email : '';
-    return (intval($booking['wp_user_id'] ?? 0) === get_current_user_id()) || (strcasecmp((string) ($booking['customer_email'] ?? ''), (string) $email) === 0);
+    $owner = intval($booking['wp_user_id'] ?? 0);
+    if ($owner > 0) return $owner === get_current_user_id();
+    $email = roxy_eb_verified_booking_email(wp_get_current_user());
+    return $email !== '' && strcasecmp((string) ($booking['customer_email'] ?? ''), $email) === 0;
 }
 
 function roxy_eb_render_my_booking_order_modal($booking, bool $open = false) {
@@ -223,7 +230,7 @@ function roxy_eb_render_my_bookings() {
     }
 
     $user = wp_get_current_user();
-    $rows = roxy_eb_repo_list_bookings_for_user(get_current_user_id(), $user->user_email);
+    $rows = roxy_eb_repo_list_bookings_for_user(get_current_user_id(), roxy_eb_verified_booking_email($user));
 
     echo '<div class="roxy-eb-wrap roxy-eb-account-bookings">';
     echo '<style>
@@ -376,6 +383,10 @@ function roxy_eb_render_my_bookings() {
             && (new DateTimeImmutable('now', wp_timezone()) < $doors->modify('-' . $free_days . ' days'));
         $can_edit_order = roxy_eb_can_customer_edit_order($booking);
         $actions = [];
+        $balance_order = roxy_eb_payable_booking_balance($booking);
+        if ($balance_order) {
+            $actions[] = '<a class="button" href="' . esc_url($balance_order->get_checkout_payment_url()) . '">Pay Balance (' . wp_kses_post(wc_price($balance_order->get_total())) . ')</a>';
+        }
 
         if ($can_cancel) {
             $cancel_url = add_query_arg([

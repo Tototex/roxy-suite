@@ -128,8 +128,8 @@ function roxy_eb_repo_list_bookings_for_user($wp_user_id, $email) {
     $wpdb->last_error = '';
     if ($wp_user_id > 0) {
         $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT * FROM $table WHERE (wp_user_id=%d) OR (customer_email=%s) ORDER BY doors_open_at DESC",
-            $wp_user_id, $email
+            "SELECT * FROM $table WHERE (wp_user_id=%d) OR (COALESCE(wp_user_id, 0)=0 AND %s<>'' AND customer_email=%s) ORDER BY doors_open_at DESC",
+            $wp_user_id, $email, $email
         ), ARRAY_A);
     } else {
         $rows = $wpdb->get_results($wpdb->prepare(

@@ -9,6 +9,17 @@ namespace RoxySocial {
         public static function update_draft(...$args) { self::$saved=$args; return $args[5] === 'revision-'.$args[0]; }
     }
     class Campaigns { public static function caption_schedule_warning($row) { return ''; } }
+    class Google { public static function ready() { return false; } }
+    class GoogleQueue { public static function get($id) { return null; } }
+    class GoogleAdmin { public static function notice() {} }
+    class Unified {
+        public static function matches($row,$filter) { return $row['status']===$filter; }
+        public static function editable($row) { return !Store::has_ambiguous_removal($row) && empty($row['facebook_post_id']) && empty($row['instagram_media_id']); }
+        public static function render_destinations($row) {}
+        public static function render_status($row) {}
+        public static function render_actions($row) {}
+        public static function render_orphans($filter) {}
+    }
 }
 namespace {
     define('ABSPATH', __DIR__);
@@ -30,6 +41,9 @@ namespace {
     function wp_nonce_url($v,$a) { return $v.'&_wpnonce=test-nonce'; }
     function wp_json_encode($v,...$a) { return json_encode($v,...$a); }
     function wp_timezone() { return new \DateTimeZone('America/Los_Angeles'); }
+    function wp_timezone_string() { return 'America/Los_Angeles'; }
+    function current_user_can($capability) { return true; }
+    function absint($value) { return abs((int)$value); }
     function wp_date($format,$stamp,$zone) { return (new \DateTimeImmutable('@'.$stamp))->setTimezone($zone)->format($format); }
     function current_time($v) { return time(); }
     function attachment_url_to_postid($v) { return 0; }

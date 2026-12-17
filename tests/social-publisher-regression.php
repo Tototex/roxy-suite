@@ -88,8 +88,8 @@ namespace {
     }
     function check($ok,$label){if(!$ok){fwrite(STDERR,"::error title=Social publisher regression failed::".$label."\n");throw new \RuntimeException($label);}echo "PASS: $label\n";}
     require ($argv[1]??dirname(__DIR__)).'/includes/modules/social-publisher/includes/class-roxy-social-publisher.php';
-    reset_fixture();\RoxySocial\Campaigns::$verified=false;$GLOBALS['responses']=[response(['id'=>'123']),response(['id'=>'234']),response(['id'=>'345'])];
-    check(\RoxySocial\Publisher::publish_now(1)&&\RoxySocial\Store::$row['status']==='posted'&&count($GLOBALS['calls'])===3,'caption schedule warning does not block publication to selected accounts');
+    reset_fixture();\RoxySocial\Campaigns::$verified=false;$GLOBALS['responses']=[response(['id'=>'123']),response(['id'=>'234']),response(['status_code'=>'FINISHED']),response(['id'=>'345'])];
+    check(\RoxySocial\Publisher::publish_now(1)&&\RoxySocial\Store::$row['status']==='posted'&&count($GLOBALS['calls'])===4,'caption schedule warning does not block publication to selected accounts');
     reset_fixture();\RoxySocial\Store::$row['media_type']='video';\RoxySocial\Store::$row['instagram_container_id']='234';
     $GLOBALS['responses']=[response(['id'=>'123']),response(['status_code'=>'FINISHED']),response(['id'=>'456'])];
     check(\RoxySocial\Publisher::publish_now(1)
@@ -141,8 +141,8 @@ namespace {
         &&count($GLOBALS['scheduled_events'])===0
         &&\RoxySocial\FacebookStories::$calls===0,
         'ambiguous pending Story upload is not offered to the retry queue');
-    reset_fixture('both','failed');\RoxySocial\Store::$row['facebook_post_id']='123';\RoxySocial\Campaigns::$verified=false;$GLOBALS['responses']=[response(['id'=>'234']),response(['id'=>'345'])];
-    check(\RoxySocial\Publisher::publish_now(1)&&\RoxySocial\Store::$row['facebook_post_id']==='123'&&\RoxySocial\Store::$row['status']==='posted'&&count($GLOBALS['calls'])===2,'schedule wording does not block safe retry to only the missing account');
+    reset_fixture('both','failed');\RoxySocial\Store::$row['facebook_post_id']='123';\RoxySocial\Campaigns::$verified=false;$GLOBALS['responses']=[response(['id'=>'234']),response(['status_code'=>'FINISHED']),response(['id'=>'345'])];
+    check(\RoxySocial\Publisher::publish_now(1)&&\RoxySocial\Store::$row['facebook_post_id']==='123'&&\RoxySocial\Store::$row['status']==='posted'&&count($GLOBALS['calls'])===3,'schedule wording does not block safe retry to only the missing account');
     $decode=new \ReflectionMethod(\RoxySocial\Publisher::class,'decode_response');if (PHP_VERSION_ID < 80100) $decode->setAccessible(true);
     $meta_error=$decode->invoke(null,response(['error'=>['message'=>'Fatal','type'=>'OAuthException','code'=>9007,'error_subcode'=>2207001]],400),true,false);
     check(($meta_error['error']??'')==='Meta returned HTTP 400: Fatal (type OAuthException; code 9007; subcode 2207001)'&&empty($meta_error['ambiguous']),
@@ -162,10 +162,42 @@ namespace {
         'Facebook HTTP 408 is ambiguous and cannot be blindly retried as a new post');
     foreach([response(['success'=>false]),response([]),response(['success'=>true],429)] as $r){check(!empty($decode->invoke(null,$r,false,true)['error']),'unconfirmed deletion retains ID');}
     check(($decode->invoke(null,response(['id'=>'11_123']),true,false)['id']??'')==='11_123','valid provider ID accepted');
-    reset_fixture();$GLOBALS['responses']=[response(['id'=>'123']),response(['id'=>'234']),response(['id'=>'345'])];
+    reset_fixture();$GLOBALS['responses']=[response(['id'=>'123']),response(['id'=>'234']),response(['status_code'=>'FINISHED']),response(['id'=>'345'])];
     check(\RoxySocial\Publisher::publish_now(1)&&\RoxySocial\Store::$row['status']==='posted','both confirmed platforms mark posted');
     check($GLOBALS['calls'][1][2]['facebook_post_id']==='123','Facebook ID durable before Instagram call');
-    check($GLOBALS['calls'][2][2]['instagram_container_id']==='234'&&\RoxySocial\Store::$row['instagram_container_id']===null,'container retained until publication ID saved');
+    check(str_contains($GLOBALS['calls'][2][0],'/234?fields=status_code')&&str_ends_with($GLOBALS['calls'][3][0],'/media_publish')
+        &&$GLOBALS['calls'][3][2]['instagram_container_id']==='234'&&\RoxySocial\Store::$row['instagram_container_id']===null,'image status checked before publishing and container retained until publication ID saved');
+    reset_fixture();
+    $GLOBALS['responses']=[response(['id'=>'123']),response(['id'=>'234']),response(['status_code'=>'IN_PROGRESS'])];
+    check(!\RoxySocial\Publisher::publish_now(1)&&count($GLOBALS['calls'])===3
+        &&\RoxySocial\Store::$row['status']==='failed'&&\RoxySocial\Store::$row['instagram_container_id']==='234'
+        &&\RoxySocial\Publisher::instagram_is_processing(\RoxySocial\Store::$row['last_error'])
+        &&($GLOBALS['scheduled_events'][0][2]??[])===[1,1], 'unready image queues a status check without attempting Instagram publication');
+    $GLOBALS['responses']=[response(['status_code'=>'IN_PROGRESS']),response(['status_code'=>'FINISHED']),response(['id'=>'345'])];
+    foreach ([1,2] as $attempt) {
+        check(\RoxySocial\Publisher::queue_video_status_retry(1,$attempt),'image status check '.$attempt.' is queued');
+        \RoxySocial\Publisher::process_queued(...end($GLOBALS['scheduled_events'])[2]);
+    }
+    check(\RoxySocial\Store::$row['status']==='posted'&&\RoxySocial\Store::$row['facebook_post_id']==='123'
+        &&\RoxySocial\Store::$row['instagram_media_id']==='345'&&count($GLOBALS['calls'])===6
+        &&str_contains($GLOBALS['calls'][3][0],'/234?fields=status_code')
+        &&str_contains($GLOBALS['calls'][4][0],'/234?fields=status_code')
+        &&($GLOBALS['calls'][5][1]['body']['creation_id']??'')==='234',
+        'image retries reuse the saved container, publish only when ready, and never repeat Facebook');
+    foreach (['PUBLISHED','EXPIRED','ERROR','UNKNOWN'] as $image_status) {
+        reset_fixture('instagram');
+        $GLOBALS['responses']=[response(['id'=>'234']),response(['status_code'=>$image_status])];
+        check(!\RoxySocial\Publisher::publish_now(1)&&count($GLOBALS['calls'])===2&&!$GLOBALS['scheduled_events'],
+            'image container status '.$image_status.' does not trigger publication or an automatic retry');
+    }
+    reset_fixture('instagram','failed');
+    \RoxySocial\Store::$row['instagram_container_id']='234';
+    \RoxySocial\Store::$row['last_error']='Instagram: Instagram image is still processing (status check 4 of 5).';
+    check(\RoxySocial\Publisher::queue_video_status_retry(1,5),'image can run its final bounded status check');
+    $GLOBALS['responses']=[response(['status_code'=>'IN_PROGRESS'])];
+    \RoxySocial\Publisher::process_queued(...end($GLOBALS['scheduled_events'])[2]);
+    check(\RoxySocial\Store::$row['status']==='needs_review'&&count($GLOBALS['calls'])===1&&count($GLOBALS['scheduled_events'])===1,
+        'image still processing after five checks stops for review without publishing');
     reset_fixture();\RoxySocial\Store::$row['media_urls']=json_encode(['https://fixture.test/one.jpg','https://fixture.test/two.png','https://fixture.test/three.webp']);
     $GLOBALS['responses']=[response(['id'=>'101']),response(['id'=>'102']),response(['id'=>'103']),response(['id'=>'104']),response(['id'=>'201']),response(['id'=>'202']),response(['id'=>'203']),response(['id'=>'204']),response(['status_code'=>'FINISHED','status'=>'Finished']),response(['id'=>'205'])];
     check(\RoxySocial\Publisher::publish_now(1)&&\RoxySocial\Store::$row['status']==='posted'&&count($GLOBALS['calls'])===10,'three-image post publishes successfully to both platforms');
@@ -208,7 +240,7 @@ namespace {
     reset_fixture();\RoxySocial\Store::$fail_id=true;$GLOBALS['responses']=[response(['id'=>'123'])];
     check(!\RoxySocial\Publisher::publish_now(1)&&\RoxySocial\Store::$row['status']==='needs_review'&&count($GLOBALS['calls'])===1,'failed ID persistence stops next platform');
     foreach ([400, 500] as $status) {
-        reset_fixture('instagram');$GLOBALS['responses']=[response(['id'=>'234567']),response(['error'=>['message'=>'Media ID is not available']],$status)];
+        reset_fixture('instagram');$GLOBALS['responses']=[response(['id'=>'234567']),response(['status_code'=>'FINISHED']),response(['error'=>['message'=>'Media ID is not available']],$status)];
         check(!\RoxySocial\Publisher::publish_now(1)&&\RoxySocial\Store::$row['status']==='needs_review'
             &&\RoxySocial\Store::$row['instagram_container_id']==='234567'
             &&count(array_filter($GLOBALS['calls'],static fn($call)=>str_ends_with($call[0],'/media_publish')) )===1,
@@ -216,11 +248,11 @@ namespace {
     }
     reset_fixture('facebook');\RoxySocial\Meta::$instagram=false;$GLOBALS['responses']=[response(['id'=>'123'])];
     check(\RoxySocial\Publisher::publish_now(1)&&count($GLOBALS['calls'])===1,'Facebook-only publishing needs no Instagram connection');
-    reset_fixture('instagram');\RoxySocial\Meta::$facebook=false;$GLOBALS['responses']=[response(['id'=>'234']),response(['id'=>'345'])];
-    check(\RoxySocial\Publisher::publish_now(1)&&count($GLOBALS['calls'])===2,'Instagram-only publishing needs no Facebook page');
+    reset_fixture('instagram');\RoxySocial\Meta::$facebook=false;$GLOBALS['responses']=[response(['id'=>'234']),response(['status_code'=>'FINISHED']),response(['id'=>'345'])];
+    check(\RoxySocial\Publisher::publish_now(1)&&count($GLOBALS['calls'])===3,'Instagram-only publishing needs no Facebook page');
     reset_fixture();\RoxySocial\Meta::$instagram=false;
     check(!\RoxySocial\Publisher::publish_now(1)&&!$GLOBALS['calls'],'missing required platform fails before provider calls');
-    reset_fixture('both','failed');\RoxySocial\Store::$row['facebook_post_id']='123';$GLOBALS['responses']=[response(['id'=>'234']),response(['id'=>'345'])];
+    reset_fixture('both','failed');\RoxySocial\Store::$row['facebook_post_id']='123';$GLOBALS['responses']=[response(['id'=>'234']),response(['status_code'=>'FINISHED']),response(['id'=>'345'])];
     check(\RoxySocial\Publisher::publish_now(1)&&!str_contains($GLOBALS['calls'][0][0],'/photos'),'partial publish retry skips known Facebook success');
     reset_fixture('both','failed');\RoxySocial\Store::$row['facebook_post_id']='123';\RoxySocial\Store::$row['instagram_media_id']='345';$GLOBALS['responses']=[response(['success'=>true]),response(['success'=>false])];
     check(!\RoxySocial\Publisher::remove_published(1)&&\RoxySocial\Store::$row['facebook_post_id']===null&&\RoxySocial\Store::$row['instagram_media_id']==='345','partial removal clears only confirmed ID and preserves failed status');
@@ -266,7 +298,7 @@ namespace {
     \RoxySocial\Store::$row['publish_worker_token']=wp_generate_uuid4();
     \RoxySocial\Publisher::process_queued(...$queued_args);
     check(!$GLOBALS['calls']&&\RoxySocial\Store::$row['status']==='publishing','duplicate callback cannot claim an already executing attempt');
-    \RoxySocial\Store::$row['publish_worker_token']=null;$GLOBALS['responses']=[response(['id'=>'123']),response(['id'=>'234']),response(['id'=>'345'])];
+    \RoxySocial\Store::$row['publish_worker_token']=null;$GLOBALS['responses']=[response(['id'=>'123']),response(['id'=>'234']),response(['status_code'=>'FINISHED']),response(['id'=>'345'])];
     \RoxySocial\Publisher::process_queued(...$queued_args);
     check(\RoxySocial\Store::$row['status']==='posted'&&!\RoxySocial\Store::$locked,'queued worker publishes its persisted attempt');
     $GLOBALS['calls']=[];\RoxySocial\Publisher::process_queued(...$queued_args);

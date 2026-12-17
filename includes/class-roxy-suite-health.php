@@ -51,7 +51,18 @@ class Health {
             self::module_grosses_structural(),
             self::module_inventory_structural(),
             self::module_social_structural(),
+            self::module_advertising_structural(),
         ];
+    }
+
+    private static function module_advertising_structural(): array {
+        $link = admin_url('admin.php?page=roxy-advertising');
+        if (!self::module_enabled('advertising')) return self::module('Advertising', $link, [], 'advertising');
+        return self::module('Advertising', $link, [
+            self::item('WooCommerce billing', class_exists('WooCommerce') ? 'Available' : 'Unavailable', class_exists('WooCommerce') ? self::PASS : self::WARN),
+            self::item('Advertiser records', post_type_exists('roxy_advertiser') ? 'Registered' : 'Missing', post_type_exists('roxy_advertiser') ? self::PASS : self::FAIL),
+            self::item('Daily advertising check', wp_next_scheduled('roxy_advertising_daily') ? 'Scheduled' : 'Missing', wp_next_scheduled('roxy_advertising_daily') ? self::PASS : self::WARN),
+        ], 'advertising');
     }
 
     /** Full suite — structural + live data/network checks. Run on demand only. */

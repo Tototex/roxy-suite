@@ -300,7 +300,7 @@ class Sales {
     $stats['ticket_types'] = [];
     $showing_date = self::showing_date($showing_id);
 
-    $order_ids = wc_get_orders([
+    $order_ids = self::query_showing_orders([
       'limit' => -1,
       'return' => 'ids',
       'status' => array_values(array_unique(array_merge(['processing', 'completed', 'on-hold'], function_exists('wc_get_is_paid_statuses') ? wc_get_is_paid_statuses() : []))),
@@ -415,6 +415,24 @@ class Sales {
     return $stats;
   }
 
+  /** CPT storage ignores Woo's meta_query argument unless explicitly translated. */
+  private static function query_showing_orders(array $args) {
+    $meta = $args['meta_query'] ?? [];
+    if (!$meta || !function_exists('add_filter') || !function_exists('remove_filter')) return wc_get_orders($args);
+    $token = bin2hex(random_bytes(12));
+    $args['roxy_sales_query'] = $token;
+    $filter = static function (array $query, array $vars) use ($token, $meta): array {
+      if (($vars['roxy_sales_query'] ?? '') === $token) {
+        $existing = $query['meta_query'] ?? [];
+        $query['meta_query'] = $existing ? ['relation' => 'AND', $existing, $meta] : $meta;
+      }
+      return $query;
+    };
+    add_filter('woocommerce_order_data_store_cpt_get_orders_query', $filter, PHP_INT_MAX, 2);
+    try { return wc_get_orders($args); }
+    finally { remove_filter('woocommerce_order_data_store_cpt_get_orders_query', $filter, PHP_INT_MAX); }
+  }
+
 
   private static function find_and_tag_legacy_orders_for_showing(int $showing_id, array $ticket_type_by_product): array {
     $query_args = [
@@ -427,6 +445,26 @@ class Sales {
     $window_start = self::legacy_scan_window_start($showing_id);
     if ($window_start !== '') {
       $query_args['date_created'] = '>=' . $window_start;
+    }
+
+    // Discover only canonical ticket-product candidates before constructing
+    // Woo orders. Keep the complete scan when extensions change item semantics.
+    global $wpdb;
+    $extended = false;
+    foreach (['woocommerce_order_item_get_product_id', 'woocommerce_order_get_items', 'woocommerce_order_item_class', 'get_order_item_metadata'] as $hook) {
+      if (function_exists('has_filter') && has_filter($hook)) $extended = true;
+    }
+    if (!$extended && isset($wpdb->prefix) && method_exists($wpdb, 'get_col')) {
+      $products = array_values(array_filter(array_map('intval', array_keys($ticket_type_by_product)), static fn($id) => $id > 0));
+      if (!$products) return [];
+      $items = $wpdb->prefix . 'woocommerce_order_items';
+      $meta = $wpdb->prefix . 'woocommerce_order_itemmeta';
+      if (!preg_match('/^[A-Za-z0-9_]+$/', $items) || !preg_match('/^[A-Za-z0-9_]+$/', $meta)) throw new \RuntimeException('Invalid ticket order table name.');
+      $placeholders = implode(',', array_fill(0, count($products), '%d'));
+      $candidates = $wpdb->get_col($wpdb->prepare("SELECT DISTINCT i.order_id FROM `{$items}` i INNER JOIN `{$meta}` m ON m.order_item_id=i.order_item_id WHERE i.order_item_type='line_item' AND m.meta_key='_product_id' AND m.meta_value IN ({$placeholders})", ...$products));
+      self::assert_order_ids_readable($candidates, 'ticket-product candidates');
+      // An empty include list means all orders to WooCommerce, not none.
+      $query_args['include'] = $candidates ?: [0];
     }
 
     $order_ids = wc_get_orders($query_args);

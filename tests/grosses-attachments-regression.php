@@ -6,7 +6,18 @@ namespace RoxyGrosses {
     public static function admin_email(): string { return 'test@example.invalid'; }
     public static function get($key, $default = '') { return $default; }
   }
-  class Store { public static function insert_log(...$args): void {} }
+  class Store {
+    public static function insert_log(...$args): void {}
+    public static function live_financial_split(array $row): array {
+      $gross = round((float) ($row['gross_total'] ?? 0), 2);
+      $concessions = round((float) ($row['concessions_total'] ?? 0), 2);
+      $share_percent = (float) ($row['roxy_ticket_share_percent'] ?? 100);
+      $transfer = (string) ($row['settlement_type'] ?? 'none') === 'flat' ? round((float) ($row['settlement_value'] ?? 0), 2) : 0.0;
+      $roxy_share = round($gross * $share_percent / 100, 2);
+      $performer_share = round($gross - $roxy_share, 2);
+      return ['ticket_gross' => $gross, 'concessions_gross' => $concessions, 'roxy_share_percent' => $share_percent, 'roxy_ticket_share' => $roxy_share, 'performer_ticket_share' => $performer_share, 'transfer_to_roxy' => $transfer, 'roxy_net' => round($roxy_share + $transfer + $concessions, 2), 'performer_net' => round($performer_share - $transfer, 2)];
+    }
+  }
   class EmailOutbox {
     public static function claim(string $key, string $kind, int $source_id, ?string $report_date, array $payload, array $context): array { return ['claimed'=>true,'id'=>1,'status'=>'sending']; }
     public static function finish(int $id, string $status, string $error = ''): bool { return true; }
@@ -79,7 +90,7 @@ namespace {
   foreach ([false, true] as $include) {
     $path = invoke_attachment('write_live_csv', $live, $include);
     $stream = fopen($path, 'r'); $head = fgetcsv($stream, null, ',', '"', ''); $row = fgetcsv($stream, null, ',', '"', ''); fclose($stream);
-    attachment_assert(count($head) === ($include ? 11 : 9) && $row[8] === '$12.34' && (!$include || $row[10] === '$14.84'), 'live concessions option and monetary columns ' . (int)$include);
+    attachment_assert(count($head) === ($include ? 17 : 15) && $row[8] === '$12.34' && $row[12] === '$0.00' && $row[13] === '$14.84' && $row[14] === '$0.00' && (!$include || $row[16] === '$14.84'), 'live net includes concession gross and reconciles with the report total ' . (int)$include);
     invoke_attachment('remove_csv_attachment', $path);
   }
   foreach (['write_fail', 'flush_fail'] as $fault) {

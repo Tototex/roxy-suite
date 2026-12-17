@@ -1,0 +1,23 @@
+# Final Cut 0.7: clear loot, concession sales, ability effects
+
+Live: https://newportroxy.com/roxy-arcade/?roxy_game=final-cut
+
+Loot offers exactly Pick Up, Equip, and Inventory. The long inventory explanation and speculative class synergy footer are removed. Gear describes its actual trigger; universal effects begin “Any class.” Echo Microphone explicitly grants +4 melee damage against stunned enemies to any class. Ricochet names Deadeye (Noir) and Practical Magic (Illusionist), the only supported class skills.
+
+Salvage is disabled in the public engine as well as removed from the UI. Sell spare equipment only while standing at a safe concession counter, through Concessions → Sell equipment → item → confirmation. Equipped gear cannot be sold. Sales are free, consume the spare once, and pay the former salvage value (8 + power × 3); Golden Ticket restores 3 focus on a sale. Purchases still cost a turn. New floors generate exactly one counter on 4, 9, and 14; bosses remain on 5, 10, and 15. Off-schedule counters in earlier saves are hidden and cannot transact. Existing scheduled stock and floor caches remain intact.
+
+Full inventories cannot trap the player in a required loot choice. Inventory supports leaving a spare or the pending find on the floor, without receiving gold. The item is retained unchanged as ground equipment; stand on it and use E, the contextual action button, or tap the hero to retrieve it. Ground gear does not reopen choices automatically each turn. It persists through saves and return stairs. Equipping still retains outgoing gear and a spare swap costs one turn. Inventory, drop confirmations, loot and selling retain arrows/Enter navigation. Both JavaScript and PHP validate ground gear, including slot/effect matching and bounds.
+
+Nine original pixel effects distinguish all five class skills and four learned spells: stunt shield/sweep, violet prism ray, Deadeye tracer/crosshair, expanding scream waves, director clapper/film frame, gold spotlight, frost ray/snowflake, rising healing crosses, camera burst. Thirteen monster effects cover six regular kinds, normal boss strikes, projector beam, slasher rush, three named boss attacks and summoning. Successful resolution emits transient events; failed casts, canceled/stunned attacks and windup countdowns do not pretend to fire. Events never enter saves or use RNG. Animation is cosmetic and does not delay input or advance turns. Brief labels make actions readable, and active danger countdowns are redrawn above effects. Offscreen attackers do not disclose hidden positions. Reduced-motion uses stationary geometry and labels without camera shake or screen flashes.
+
+## Focused checks only
+
+No full playthroughs, class simulations or balance matrices were run. Prior win-rate figures were not recalibrated after the economy change.
+
+- 456 commerce/effect checks: schedule across 180 independently generated floors, all class/spell resolution events, twelve enemy attack events, failed/canceled events, 22 distinct finite render geometries in normal/reduced-motion modes, sale safety/one-time rewards, old counter rejection, dropped item retrieval and a two-floor return-stair fixture.
+- 58 inventory checks, 118 arena synergy checks and 14 held-input checks passed. Full-run controllers were updated for the removed salvage action but not executed.
+- 18 existing inventory and 12 new ground-gear account checks passed against real WordPress using isolated reserved fixture IDs. Tests restore legacy saves and roundtrip full inventories/ground gear with Unicode and quotes. Fixture metadata was cleaned; no real users or public scores were changed.
+- Browser: simplified Echo Microphone screen; keyboard Pick Up; Scream Queen cast visible; all 22 effects visually reviewed in a temporary gallery, including bosses and reduced-motion; full 12-slot bag → drop a spare → return to pending find → pick up → retrieve the dropped spare; keyboard sale and reload preserving 14 gold and removing the sold item; phone-width concession layout at 390×844 without horizontal overflow. Zero browser console errors observed.
+- Live existing classic take retained scene 1, turn 2 and its resources while inventory was inspected. All seven served assets match local bytes with versioned URLs. Route 200, guest private save 401.
+
+Only final-cut.php, art.js, engine.js and app.js were deployed. Original live hashes matched the 0.6 baseline. Backups and tested candidate: `/home1/anrvxfmy/deploy-backups/final-cut-v07-20261029/`. Local manifest and live verification are in `output/final-cut/v07-manifest.json` and `v07-live-verification.json`. No commit or push. Browser fixtures and the animation gallery were local-only.

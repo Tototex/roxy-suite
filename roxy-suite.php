@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Roxy Suite
  * Description: Unified management plugin for Newport Roxy — Show Tickets, Will Call, Event Booking, Member Check, Arcade, Legacy NFC Redirect, and Grosses.
- * Version: 1.0.61
+ * Version: 1.0.63
  * Requires PHP: 8.0
  * Author: Newport Roxy (AI Team)
  * Update URI: https://github.com/Tototex/roxy-suite
@@ -10,13 +10,19 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('ROXY_SUITE_VERSION', '1.0.61');
+define('ROXY_SUITE_VERSION', '1.0.63');
 define('ROXY_SUITE_PATH', plugin_dir_path(__FILE__));
 define('ROXY_SUITE_URL', plugin_dir_url(__FILE__));
 
 require_once ROXY_SUITE_PATH . 'includes/class-roxy-suite-governance.php';
 require_once ROXY_SUITE_PATH . 'includes/class-roxy-suite-compatibility.php';
 \RoxySuite\Compatibility::init();
+require_once ROXY_SUITE_PATH . 'includes/class-roxy-suite-mail-auth.php';
+\RoxySuite\MailAuth::init();
+require_once ROXY_SUITE_PATH . 'includes/class-roxy-suite-newsletter.php';
+\RoxySuite\Newsletter::init();
+require_once ROXY_SUITE_PATH . 'includes/class-roxy-suite-weekly-newsletter.php';
+\RoxySuite\WeeklyNewsletter::init();
 
 function roxy_suite_admin_capability(): string {
     return \RoxySuite\Governance::admin_capability();
@@ -262,6 +268,11 @@ if (roxy_suite_module_enabled('inventory')) {
     require_once ROXY_INVENTORY_PATH . 'roxy-inventory.php';
 }
 
+// Advertising — campaigns, agreements, WooCommerce invoices, and customer portal.
+if (roxy_suite_module_enabled('advertising')) {
+    require_once ROXY_SUITE_PATH . 'includes/modules/advertising/roxy-advertising.php';
+}
+
 // Social Publisher — draft generation and approval dashboard.
 if (roxy_suite_module_enabled('social_publisher')) {
     require_once ROXY_SUITE_PATH . 'includes/modules/social-publisher/roxy-social-publisher.php';
@@ -384,6 +395,7 @@ register_activation_hook(__FILE__, function () {
 
 // ── Deactivation hook ─────────────────────────────────────────────────────────
 register_deactivation_hook(__FILE__, function () {
+    wp_clear_scheduled_hook('roxy_advertising_daily');
     // Unschedule arcade cron
     $ts = wp_next_scheduled('roxy_arcade_monthly_award');
     while ($ts) {

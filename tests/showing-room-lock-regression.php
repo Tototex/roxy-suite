@@ -16,7 +16,7 @@ function add_filter(...$args): void {}
 function remove_filter(...$args): void {}
 function roxy_eb_table_bookings(): string { return 'fixture_bookings'; }
 function roxy_eb_table_blocks(): string { return 'fixture_blocks'; }
-function roxy_eb_get_settings(): array { return ['showtime_blocks'=>[]]; }
+function roxy_eb_get_settings(): array { return ['showtime_blocks'=>$GLOBALS['room_recurring_blocks'] ?? []]; }
 function roxy_eb_repo_list_bookings_in_range(string $start, string $end): array {
     return array_values(array_filter($GLOBALS['room_bookings'], static fn($row) => $row['start'] < $end && $row['end'] > $start));
 }
@@ -162,6 +162,22 @@ $minute_precision = roxy_eb_with_showing_time_lock('2040-02-10 19:00', 0, static
     return true;
 });
 $check($minute_precision === true && $minute_precision_write, 'minute-precision SQL-style showtime is accepted by the shared room lock');
+
+$GLOBALS['room_recurring_blocks'] = [['weekday'=>5,'start'=>'18:00','end'=>'22:00','label'=>'Regular Showing (Fri)']];
+$friday_start = new DateTimeImmutable('2040-02-10 17:30', wp_timezone());
+$friday_end = new DateTimeImmutable('2040-02-10 21:30', wp_timezone());
+$check(!roxy_eb_is_slot_available($friday_start, $friday_end), 'private rentals still cannot occupy recurring public movie hours');
+$check(roxy_eb_with_showing_time_lock('2040-02-10T19:30', 0, static fn() => true) === true, 'public showing can use its recurring Friday movie hours');
+$GLOBALS['room_bookings'] = [['start'=>'2040-02-10 18:00:00','end'=>'2040-02-10 22:00:00']];
+$friday_booking = roxy_eb_with_showing_time_lock('2040-02-10T19:30', 0, static fn() => true);
+$check(is_wp_error($friday_booking), 'real private booking still prevents a public showing during recurring movie hours');
+$GLOBALS['room_bookings'] = [];
+$GLOBALS['room_blocks'] = [['start'=>'2040-02-10 18:00:00','end'=>'2040-02-10 22:00:00']];
+$check(is_wp_error(roxy_eb_with_showing_time_lock('2040-02-10T19:30', 0, static fn() => true)), 'manual block still prevents a public showing during recurring movie hours');
+$GLOBALS['room_blocks'] = [];
+$GLOBALS['room_showings'][502] = '2040-02-10T19:30';
+$check(is_wp_error(roxy_eb_with_showing_time_lock('2040-02-10T19:30', 0, static fn() => true)), 'another showing still prevents double-booking recurring movie hours');
+$GLOBALS['room_recurring_blocks'] = [];
 
 $before = count($GLOBALS['room_lock_owners']);
 $invalid = roxy_eb_with_showing_time_lock('2040-02-30T19:00', 0, static fn() => true);

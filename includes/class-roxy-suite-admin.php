@@ -222,6 +222,7 @@ class Admin {
 
         $tabs = [
             'bookings' => 'Bookings',
+            'invoices' => 'Invoices',
             'calendar' => 'Calendar Blocks',
             'settings' => 'Settings',
             'sling-logs' => 'Sling Logs',
@@ -241,6 +242,9 @@ class Admin {
         echo '</div>';
 
         switch ($tab) {
+            case 'invoices':
+                \Roxy_EB_Rental_Invoices::render();
+                break;
             case 'calendar':
                 roxy_eb_admin_blocks_page();
                 break;

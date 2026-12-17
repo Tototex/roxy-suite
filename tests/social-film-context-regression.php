@@ -20,6 +20,7 @@ function wp_json_encode($v) { return json_encode($v); }
 function remove_accents($v) { return $v; }
 function get_post_meta($id,$key,$single) { return [1=>'2026-10-09T14:30',2=>'2026-10-10T19:30',3=>'2026-10-11T14:30'][$id] ?? ''; }
 function wp_timezone() { return new DateTimeZone('America/Los_Angeles'); }
+function home_url($path='') { return 'https://newportroxy.com' . $path; }
 function wp_date($format,$stamp,$zone) { return (new DateTimeImmutable('@'.$stamp))->setTimezone($zone)->format($format); }
 require $argv[1] . '/class-roxy-social-ai.php';
 require $argv[1] . '/class-roxy-social-campaigns.php';
@@ -53,6 +54,8 @@ check(RoxySocial\Campaigns::asset_matches_title(['filename'=>'HOTB_Military_Fina
 check(RoxySocial\Campaigns::asset_matches_title(['filename'=>'HOB_Nature.mp4'],'Heart of the Beast'));
 check(RoxySocial\Campaigns::asset_matches_title(['filename'=>'HeartoftheBeast_V1.mp4'],'Heart of the Beast'));
 check(!RoxySocial\Campaigns::asset_matches_title(['filename'=>'OTHER_HOTBLAH.mp4'],'Heart of the Beast'));
+check(RoxySocial\Campaigns::asset_matches_title(['filename'=>'COBB_DIGITAL_DOM-TRLR-2.mp4'],'Children of Blood and Bone'));
+check(!RoxySocial\Campaigns::asset_matches_title(['filename'=>'UNRELATED_COBBLER_TRAILER.mp4'],'Children of Blood and Bone'));
 foreach ([1,2,3] as $id) $fixture_posts[$id]=(object)['post_type'=>'roxy_showing','post_status'=>'publish','post_title'=>'Heart of the Beast'];
 $schedule=['campaign_key'=>'heart-of-the-beast-20261009','showing_ids'=>'1,2,3','scheduled_for'=>'2026-10-07 14:00:00','post_text'=>"Fri, Oct 9 at 2:30 PM\nSat, Oct 10 at 7:30 PM\nSun, Oct 11 at 2:30 PM"];
 check(RoxySocial\Campaigns::verified_caption_schedule($schedule));
@@ -63,3 +66,15 @@ check(!RoxySocial\Campaigns::verified_caption_schedule($schedule));
 $schedule['post_text']="Friday - 2:30 PM\nSaturday - 7:30 PM\nSunday - 2:30 PM";
 check(!RoxySocial\Campaigns::verified_caption_schedule($schedule));
 echo $checks, " film context, schedule and asset checks passed\n";
+
+$canonical = "Come see Heart of the Beast at The Roxy.\n\n" .
+    RoxySocial\Campaigns::movie_ticket_footer(RoxySocial\Campaigns::verified_showtimes($schedule));
+$schedule['post_text'] = $canonical;
+check(RoxySocial\Campaigns::facebook_movie_caption_is_ready($schedule));
+check(str_ends_with($canonical, "Fri, Oct 9 at 2:30 PM\nSat, Oct 10 at 7:30 PM\nSun, Oct 11 at 2:30 PM\n\nTickets:\nhttps://newportroxy.com/tickets/"));
+$schedule['post_text'] = str_replace('https://newportroxy.com/tickets/', 'https://example.invalid/', $canonical);
+check(!RoxySocial\Campaigns::facebook_movie_caption_is_ready($schedule));
+$schedule['post_text'] = str_replace("Sat, Oct 10 at 7:30 PM\n", '', $canonical);
+check(!RoxySocial\Campaigns::facebook_movie_caption_is_ready($schedule));
+check(RoxySocial\Campaigns::facebook_movie_caption_is_ready(['campaign_key'=>'manual', 'showing_ids'=>'']));
+echo "5 Facebook movie footer checks passed\n";

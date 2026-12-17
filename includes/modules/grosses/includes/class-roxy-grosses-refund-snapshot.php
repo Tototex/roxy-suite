@@ -626,6 +626,9 @@ final class WooCollectionEvents {
       if (!is_int($id) || $id <= 0 || isset($seen_orders[$id])) throw new \RuntimeException('WooCommerce returned a duplicate or invalid collection order ID.');
       $seen_orders[$id] = true;
       $gateway = $order->get_payment_method();
+      // A zero-dollar order with no gateway or transaction never collected money.
+      if ($gateway === '' && $order->get_transaction_id() === ''
+        && self::amount_cents($order->get_total()) === 0) continue;
       if (!is_string($gateway) || $gateway === '') throw new \RuntimeException('WooCommerce collection order has an invalid gateway identity.');
       if (!isset($gateways[$gateway])) continue;
       if ($gateway === 'stripe' && method_exists($order, 'get_meta')

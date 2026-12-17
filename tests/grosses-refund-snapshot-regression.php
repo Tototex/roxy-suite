@@ -238,6 +238,12 @@ namespace {
   $expect_throw(static fn() => \RoxyGrosses\WooRefundEvents::from_order_refunds([new \RoxyGrosses\FakeWooRefund(11, 101, true, 'CAD', '1.00', new \DateTimeImmutable('2026-08-14T07:30:00Z'))]), 'Woo refund non-USD currency fails closed');
   $expect_throw(static fn() => \RoxyGrosses\WooRefundEvents::from_order_refunds([new \RoxyGrosses\FakeWooRefund(11, 101, true, 'USD', '1.00', null)]), 'Woo refund without creation timestamp fails closed');
   $expect_throw(static fn() => \RoxyGrosses\WooRefundEvents::from_order_refunds([new \RoxyGrosses\FakeMalformedWooRefund()]), 'Woo refund malformed payment-processing flag fails closed instead of disappearing from cashflow review');
+  $free_order = new \RoxyGrosses\FakeWooCollectionOrder(204, '', true, 'USD', '0.00', null, '');
+  $assert(\RoxyGrosses\WooCollectionEvents::from_orders([$free_order], ['stripe']) === [], 'Free Woo order without payment evidence creates no collection');
+  foreach ([['1.00', ''], ['0.00', 'tx']] as [$amount, $transaction]) {
+    $ambiguous = new \RoxyGrosses\FakeWooCollectionOrder(205, '', true, 'USD', $amount, null, $transaction);
+    $expect_throw(static fn() => \RoxyGrosses\WooCollectionEvents::from_orders([$ambiguous], ['stripe']), 'Missing gateway with a positive total or transaction still fails closed');
+  }
   $woo_collections = \RoxyGrosses\WooCollectionEvents::from_orders([
     new \RoxyGrosses\FakeWooCollectionOrder(201, 'stripe', true, 'USD', '42.37', new \DateTimeImmutable('2026-10-03T06:30:00Z'), 'ch_private_1'),
     new \RoxyGrosses\FakeWooCollectionOrder(202, 'stripe', false, 'USD', '99.00', new \DateTimeImmutable('2026-10-03T06:40:00Z'), 'pending_1'),

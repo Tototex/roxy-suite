@@ -11,7 +11,7 @@ eval(substr($campaign,5));
 $hangar=file_get_contents($root.'/includes/modules/social-publisher/includes/class-roxy-social-hangar.php');
 $hangar=str_replace(['final class Hangar {','Store::','wp_get_attachment_url(','wp_delete_attachment('],['final class SnapshotFixtureHangar {','DraftFixtureStore::','\\roxy_snapshot_attachment_url(','\\roxy_snapshot_delete_attachment('],$hangar);
 eval(substr($hangar,5));
-function roxy_snapshot_attachment_url($id){return 'https://fixture.test/'.$id.'.jpg';}
+function roxy_snapshot_attachment_url($id){return $GLOBALS['snapshot_attachment_urls'][$id]??'https://fixture.test/'.$id.'.jpg';}
 function roxy_snapshot_delete_attachment($id,$force){$GLOBALS['snapshot_deleted_attachments'][]=(int)$id;return true;}
 function roxy_snapshot_auto_approve(){return true;}
 function roxy_snapshot_ai_enabled(){return $GLOBALS['snapshot_ai_enabled']??true;}
@@ -21,7 +21,7 @@ function roxy_snapshot_row($overrides=[]){
     global $wpdb;
     $table=\RoxySocial\DraftFixtureStore::table_name();
     $wpdb->query("DELETE FROM `$table`");
-    $data=array_merge(['id'=>1,'campaign_key'=>'fixture-20261009','post_key'=>'fixture-post','showing_ids'=>'','platform'=>'both','scheduled_for'=>'2026-10-05 10:00:00','status'=>'draft','ai_status'=>'pending','post_text'=>'Original fixture caption','media_type'=>'image','media_url'=>'https://fixture.test/original.jpg','hangar_asset_id'=>111,'created_at'=>current_time('mysql'),'updated_at'=>current_time('mysql')],$overrides);
+    $data=array_merge(['id'=>1,'campaign_key'=>'fixture-20261009','post_key'=>'fixture-post','showing_ids'=>'','platform'=>'both','scheduled_for'=>'2026-10-05 10:00:00','status'=>'draft','ai_status'=>'pending','post_text'=>'Original fixture caption','media_type'=>'image','media_url'=>'https://fixture.test/original.jpg','publish_facebook_story'=>0,'hangar_asset_id'=>111,'created_at'=>current_time('mysql'),'updated_at'=>current_time('mysql')],$overrides);
     if(!$wpdb->insert($table,$data))throw new RuntimeException('Fixture insert failed');
     return \RoxySocial\DraftFixtureStore::find(1);
 }
@@ -36,8 +36,10 @@ try {
     if(false===$wpdb->query("CREATE TEMPORARY TABLE `$table` LIKE `$real_table`")||false===$wpdb->query("CREATE TEMPORARY TABLE `$queue_table` (attachment_id BIGINT UNSIGNED NOT NULL, social_post_id BIGINT UNSIGNED NOT NULL, cleanup_after DATETIME NOT NULL, created_at DATETIME NOT NULL, PRIMARY KEY (attachment_id), KEY cleanup_after (cleanup_after), KEY social_post_id (social_post_id))"))throw new RuntimeException('Temporary schema clone failed');
     $wpdb->prefix=$fixture_prefix;
     $row=roxy_snapshot_row();
-    roxy_snapshot_check((int)$row['publish_facebook_story']===0,'new drafts default to no Facebook Story cross-publish');
-    $row=roxy_snapshot_row(['media_type'=>'video']);
+    roxy_snapshot_check((int)$row['publish_facebook_story']===0,'image drafts do not enable Facebook Story publishing');
+    $video_id=\RoxySocial\DraftFixtureStore::upsert(['campaign_key'=>'fixture-20261009','post_key'=>'fixture-video','showing_ids'=>'','scheduled_for'=>'2026-10-05 10:00:00','post_text'=>'Video fixture','media_type'=>'video','media_url'=>'https://fixture.test/video.mp4']);
+    roxy_snapshot_check($video_id>0&&(int)\RoxySocial\DraftFixtureStore::find($video_id)['publish_facebook_story']===1,'generated video drafts enable direct Facebook Story publishing by default');
+    $row=roxy_snapshot_row(['media_type'=>'video','publish_facebook_story'=>1]);
     roxy_snapshot_check(\RoxySocial\DraftFixtureStore::update_draft(1,'Intentional Story','2026-10-06 10:00:00',null,null,\RoxySocial\DraftFixtureStore::draft_revision($row),null,true)
         &&(int)\RoxySocial\DraftFixtureStore::find(1)['publish_facebook_story']===1,'explicit video Story preference persists with the draft');
     $row=\RoxySocial\DraftFixtureStore::find(1);
@@ -84,7 +86,7 @@ try {
     // preserve the newly uploaded attachment after its confirming lookup sees it.
     $row=roxy_snapshot_row();$did_update=false;$failed_readback=false;
     $fail_committed_readback=static function($query) use (&$did_update,&$failed_readback,$table) {
-        if (strpos($query,'UPDATE `'.$table.'`')===0) $did_update=true;
+        if (strpos($query,'UPDATE '.$table.' SET')===0) $did_update=true;
         if ($did_update && strpos($query,'SELECT * FROM '.$table.' WHERE id = 1')===0) {
             $failed_readback=true;
             return str_replace($table,'roxy_missing_social_readback_fixture',$query);
@@ -122,10 +124,12 @@ try {
     $other=$row;$other['id']=2;$other['post_key']='another-fixture-post';$other['media_url']='https://fixture.test/another.jpg';$other['media_urls']=wp_json_encode(['https://fixture.test/another.jpg','https://fixture.test/shared.jpg']);$other['temporary_attachment_id']=null;
     if(!$wpdb->insert($table,$other))throw new RuntimeException('Could not insert second-draft attachment-reference fixture');
     roxy_snapshot_check(\RoxySocial\DraftFixtureStore::imported_media_is_referenced(1,9604,'https://fixture.test/shared.jpg')===true,'attachment referenced by a different draft is retained');
+    $GLOBALS['snapshot_attachment_urls'][9604]='https://fixture.test/shared.jpg';
     $cleanup->invoke(null,1,9604);
+    unset($GLOBALS['snapshot_attachment_urls'][9604]);
     roxy_snapshot_check(!in_array(9604,$GLOBALS['snapshot_deleted_attachments']??[],true),'cleanup does not delete an attachment referenced by another draft');
     $row=roxy_snapshot_row(['status'=>'approved']);
-    roxy_snapshot_check(\RoxySocial\DraftFixtureStore::update_imported_media(1,998,'video',null,124,'scheduled.mp4',$row)&&\RoxySocial\DraftFixtureStore::find(1)['status']==='approved'&&\RoxySocial\DraftFixtureStore::find(1)['media_url']==='https://fixture.test/998.jpg','approved unpublished post accepts a revision-matched media import without losing approval');
+    roxy_snapshot_check(\RoxySocial\DraftFixtureStore::update_imported_media(1,998,'video',null,124,'scheduled.mp4',$row)&&\RoxySocial\DraftFixtureStore::find(1)['status']==='approved'&&\RoxySocial\DraftFixtureStore::find(1)['media_url']==='https://fixture.test/998.jpg'&&(int)\RoxySocial\DraftFixtureStore::find(1)['publish_facebook_story']===1,'approved unpublished video import enables direct Facebook Story publishing without losing approval');
     $row=roxy_snapshot_row(['status'=>'approved','facebook_post_id'=>'remote-123']);
     roxy_snapshot_check(!\RoxySocial\DraftFixtureStore::update_imported_media(1,997,'video',null,125,'scheduled.mp4',$row),'approved post with a remote platform ID remains frozen');
     $row=roxy_snapshot_row(['media_type'=>'video','temporary_attachment_id'=>2147483001,'cleanup_after'=>'2026-10-01 00:00:00']);
@@ -179,7 +183,8 @@ try {
     roxy_snapshot_check(!\RoxySocial\DraftFixtureStore::update_text(1,'Invalid text')&&!\RoxySocial\DraftFixtureStore::update_media(1,999,'invalid.jpg')&&!\RoxySocial\DraftFixtureStore::update_ai_status(1,'pending'),'legacy mutators cannot rewrite published payload');
     $GLOBALS['snapshot_schedule_verified']=false;$GLOBALS['snapshot_ai_enabled']=true;
     $row=roxy_snapshot_row(['ai_status'=>'ready']);\RoxySocial\SnapshotFixtureCampaigns::maybe_auto_approve(1);
-    roxy_snapshot_check(\RoxySocial\DraftFixtureStore::find(1)['status']==='needs_review','actual Campaigns-to-Store rejection path persists review instead of calling a private helper');
+    // Caption schedule mismatches are advisory; they no longer block otherwise ready campaigns.
+    roxy_snapshot_check(\RoxySocial\DraftFixtureStore::find(1)['status']==='approved','advisory caption schedule check does not block an otherwise ready campaign');
     $GLOBALS['snapshot_schedule_verified']=true;
     $row=roxy_snapshot_row(['ai_status'=>'ready']);$wpdb->update($table,['post_text'=>'Changed caption'],['id'=>1]);
     roxy_snapshot_check(!\RoxySocial\DraftFixtureStore::review_snapshot($row,'Stale schedule'),'stale schedule rejection cannot overwrite newer snapshot');

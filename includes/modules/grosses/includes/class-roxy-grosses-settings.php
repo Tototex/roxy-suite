@@ -566,7 +566,7 @@ class Settings {
     wp_nonce_field('roxy_grosses_pull_live_database');
     echo '<input type="hidden" name="action" value="roxy_grosses_pull_live_database">';
     echo '<div><label for="roxy-grosses-live-pull-date"><strong>Manual pull date</strong></label><br><input id="roxy-grosses-live-pull-date" type="date" name="report_date" value="'.esc_attr($default_date).'"></div>';
-    submit_button('Pull Live Shows','primary','submit',false);
+    submit_button('Pull From Square','primary','submit',false);
     echo '</form>';
 
     echo '<form method="get" action="'.esc_url(admin_url('admin.php')).'" style="display:flex; gap:12px; align-items:end; flex-wrap:wrap; margin-bottom:16px;">';
@@ -607,10 +607,12 @@ class Settings {
     }
     echo '</div>';
 
-    echo '<table class="widefat striped"><thead><tr><th>Date</th><th>Show</th><th>Show Time</th><th>Total</th><th>Presale Tickets</th><th>Online Ticket</th><th>Door Ticket</th><th>Group/Subscriber</th><th>Gross</th><th>Concessions</th><th>Actions</th></tr></thead><tbody>';
+    echo '<table class="widefat striped"><thead><tr><th>Date</th><th>Show</th><th>Show Time</th><th>Total</th><th>Presale Tickets</th><th>Online Ticket</th><th>Door Ticket</th><th>Group/Subscriber</th><th>Ticket Gross</th><th>Roxy Ticket Share</th><th>Performer Ticket Share</th><th>Flat Transfer</th><th>Roxy Net (incl. concessions)</th><th>Performer Net</th><th>Concessions</th><th>Actions</th></tr></thead><tbody>';
     foreach ($rows as $row) {
       $row_id = (int) ($row['id'] ?? 0);
-      echo '<tr><td>'.esc_html((string) ($row['report_date'] ?? '')).'</td><td>'.esc_html((string) ($row['show_title'] ?? '')).'</td><td>'.esc_html((string) ($row['show_time'] ?? '')).'</td><td>'.esc_html(number_format_i18n((int) ($row['total_tickets'] ?? 0))).'</td><td>'.esc_html(number_format_i18n((int) ($row['presale_qty'] ?? 0))).'</td><td>'.esc_html(number_format_i18n((int) ($row['online_qty'] ?? 0))).'</td><td>'.esc_html(number_format_i18n((int) ($row['door_qty'] ?? 0))).'</td><td>'.esc_html(number_format_i18n((int) ($row['group_sub_qty'] ?? 0))).'</td><td>$'.esc_html(number_format((float) ($row['gross_total'] ?? 0), 2)).'</td><td>$'.esc_html(number_format((float) ($row['concessions_total'] ?? 0), 2)).'</td><td><a class="button button-small" href="'.esc_url(self::edit_url('live', $row_id, [
+      $split = Store::live_financial_split($row);
+      $transfer = (float) $split['transfer_to_roxy'];
+      echo '<tr><td>'.esc_html((string) ($row['report_date'] ?? '')).'</td><td>'.esc_html((string) ($row['show_title'] ?? '')).'</td><td>'.esc_html((string) ($row['show_time'] ?? '')).'</td><td>'.esc_html(number_format_i18n((int) ($row['total_tickets'] ?? 0))).'</td><td>'.esc_html(number_format_i18n((int) ($row['presale_qty'] ?? 0))).'</td><td>'.esc_html(number_format_i18n((int) ($row['online_qty'] ?? 0))).'</td><td>'.esc_html(number_format_i18n((int) ($row['door_qty'] ?? 0))).'</td><td>'.esc_html(number_format_i18n((int) ($row['group_sub_qty'] ?? 0))).'</td><td>$'.esc_html(number_format($split['ticket_gross'], 2)).'</td><td>$'.esc_html(number_format($split['roxy_ticket_share'], 2)).' ('.esc_html(number_format($split['roxy_share_percent'], 2)).'%)</td><td>$'.esc_html(number_format($split['performer_ticket_share'], 2)).'</td><td>'.esc_html(($transfer > 0 ? '+' : ($transfer < 0 ? '-' : '')).'$'.number_format(abs($transfer), 2)).'</td><td>$'.esc_html(number_format($split['roxy_net'], 2)).'</td><td>$'.esc_html(number_format($split['performer_net'], 2)).'</td><td>$'.esc_html(number_format((float) ($row['concessions_total'] ?? 0), 2)).'</td><td><a class="button button-small" href="'.esc_url(self::edit_url('live', $row_id, [
         'tab' => 'live-shows',
         'live_search' => $search,
         'live_from' => $date_from,
@@ -623,8 +625,9 @@ class Settings {
         self::render_live_edit_row($row, $search, $year, $month, $day, $date_from, $date_to);
       }
     }
-    if (!$rows) echo '<tr><td colspan="11">No live show rows match the current filters.</td></tr>';
+    if (!$rows) echo '<tr><td colspan="16">No live show rows match the current filters.</td></tr>';
     echo '</tbody></table>';
+    echo '<p><small>Set Roxy\'s ticket share and any flat transfer from Edit. The performer receives the remaining ticket share. Positive transfer = the performer pays Roxy; negative transfer = Roxy pays the performer. Roxy Net includes concessions gross. Taxes, processing fees, and concession costs are not deducted.</small></p>';
     self::render_pagination($summary['row_count'] ?? 0, $per_page, $page_number, 'live_paged', [
       'page' => 'roxy-grosses',
       'tab' => 'live-shows',
@@ -1312,7 +1315,7 @@ class Settings {
   }
 
   private static function render_movie_edit_row(array $row, string $search, int $year, string $month, string $day, string $date_from = '', string $date_to = ''): void {
-    echo '<tr><td colspan="13"><form method="post" action="'.esc_url(admin_url('admin-post.php')).'" style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">';
+    echo '<tr><td colspan="16"><form method="post" action="'.esc_url(admin_url('admin-post.php')).'" style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">';
     wp_nonce_field('roxy_grosses_update_row');
     echo '<input type="hidden" name="action" value="roxy_grosses_update_row"><input type="hidden" name="dataset" value="movies"><input type="hidden" name="entry_id" value="'.esc_attr((string) ($row['id'] ?? 0)).'">';
     echo '<input type="hidden" name="search" value="'.esc_attr($search).'"><input type="hidden" name="history_from" value="'.esc_attr($date_from).'"><input type="hidden" name="history_to" value="'.esc_attr($date_to).'"><input type="hidden" name="history_year" value="'.esc_attr((string) $year).'"><input type="hidden" name="history_month" value="'.esc_attr($month).'"><input type="hidden" name="history_day" value="'.esc_attr($day).'">';
@@ -1334,7 +1337,7 @@ class Settings {
   }
 
   private static function render_live_edit_row(array $row, string $search, int $year, string $month, string $day, string $date_from = '', string $date_to = ''): void {
-    echo '<tr><td colspan="11"><form method="post" action="'.esc_url(admin_url('admin-post.php')).'" style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">';
+    echo '<tr><td colspan="13"><form method="post" action="'.esc_url(admin_url('admin-post.php')).'" style="display:flex; gap:8px; flex-wrap:wrap; align-items:end;">';
     wp_nonce_field('roxy_grosses_update_row');
     echo '<input type="hidden" name="action" value="roxy_grosses_update_row"><input type="hidden" name="dataset" value="live"><input type="hidden" name="entry_id" value="'.esc_attr((string) ($row['id'] ?? 0)).'">';
     echo '<input type="hidden" name="live_search" value="'.esc_attr($search).'"><input type="hidden" name="live_from" value="'.esc_attr($date_from).'"><input type="hidden" name="live_to" value="'.esc_attr($date_to).'"><input type="hidden" name="live_year" value="'.esc_attr((string) $year).'"><input type="hidden" name="live_month" value="'.esc_attr($month).'"><input type="hidden" name="live_day" value="'.esc_attr($day).'">';
@@ -1348,6 +1351,9 @@ class Settings {
     self::number_input('total_tickets', 'Total', (int) ($row['total_tickets'] ?? 0));
     self::text_input('gross_total', 'Ticket Gross', (string) ($row['gross_total'] ?? '0.00'), 'number', '0.01');
     self::text_input('concessions_total', 'Concessions', (string) ($row['concessions_total'] ?? '0.00'), 'number', '0.01');
+    self::text_input('roxy_ticket_share_percent', 'Roxy ticket share (%)', (string) ($row['roxy_ticket_share_percent'] ?? (((string) ($row['settlement_type'] ?? 'none') === 'percent') ? max(0, min(100, ((float) ($row['settlement_value'] ?? 0) > 0 ? (float) ($row['settlement_value'] ?? 0) : 100 + (float) ($row['settlement_value'] ?? 0)))) : 100)), 'number', '0.01');
+    self::text_input('settlement_value', 'Signed flat transfer ($)', (string) (((string) ($row['settlement_type'] ?? 'none') === 'flat') ? ($row['settlement_value'] ?? '0') : '0'), 'number', '0.01');
+    echo '<p style="flex-basis:100%;margin:0"><small>Roxy keeps the selected percentage of ticket gross; the performer receives the rest. Flat transfer: +$300 means the performer owes Roxy $300; -$300 means Roxy owes the performer $300. Roxy Net adds concessions gross. Performer Net is their ticket share plus/minus the flat transfer.</small></p>';
     self::row_protection_input($row);
     submit_button('Save Row', 'primary', 'submit', false);
     echo '</form></td></tr>';

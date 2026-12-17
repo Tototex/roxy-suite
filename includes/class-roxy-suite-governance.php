@@ -22,6 +22,7 @@ final class Governance {
         'grosses',
         'inventory',
         'social_publisher',
+        'advertising',
     ];
 
     /** @var array<string, bool> Historical baseline; future modules stay off. */

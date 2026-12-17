@@ -4,6 +4,7 @@ if (!defined('ABSPATH')) exit;
 
 class Admin {
     public static function init(): void {
+        add_action('admin_post_roxy_inventory_priorities',[__CLASS__,'save_priorities']);
         add_action('admin_menu', [__CLASS__, 'menu'], 11); add_action('admin_post_roxy_inventory_pull', [__CLASS__, 'pull']); add_action('admin_post_roxy_inventory_save_product', [__CLASS__, 'save_product']); add_action('admin_post_roxy_inventory_bulk_save', [__CLASS__, 'bulk_save']); add_action('admin_post_roxy_inventory_products_bulk_save', [__CLASS__, 'products_bulk_save']); add_action('admin_post_roxy_inventory_save_vendor', [__CLASS__, 'save_vendor']); add_action('admin_post_roxy_inventory_send_draft', [__CLASS__, 'send_draft']); add_action('admin_post_roxy_inventory_order_decision', [__CLASS__, 'order_decision']); add_action('admin_post_nopriv_roxy_inventory_order_decision', [__CLASS__, 'order_decision']); add_action('admin_post_roxy_inventory_save_order_items', [__CLASS__, 'save_order_items']); add_action('admin_post_roxy_inventory_cancel_order', [__CLASS__, 'cancel_order']); add_action('admin_post_roxy_inventory_resolve_receipt_review', [__CLASS__, 'resolve_receipt_review']); add_action('admin_post_roxy_inventory_reconcile_email_send', [__CLASS__, 'reconcile_email_send']); add_action('admin_post_roxy_inventory_save_settings', [__CLASS__, 'save_settings']);
     }
     public static function menu(): void { if (roxy_suite_module_enabled('inventory')) add_submenu_page('roxy-suite','Inventory','Inventory',roxy_suite_admin_capability(),'roxy-inventory',[__CLASS__,'page']); }
@@ -11,16 +12,101 @@ class Admin {
     private static function url(string $tab='dashboard'): string { return admin_url('admin.php?page=roxy-inventory&tab='.rawurlencode($tab)); }
     public static function page(): void {
         self::guard(); $tab = sanitize_key((string) ($_GET['tab'] ?? 'dashboard')); if (!in_array($tab,['dashboard','products','unassigned','vendors','history','settings'],true)) $tab='dashboard'; $vendor=sanitize_text_field(wp_unslash($_GET['vendor']??''));
-        echo '<div class="wrap"><h1>Roxy Inventory</h1><nav class="nav-tab-wrapper">'; foreach(['dashboard'=>'Order Review','products'=>'Products','unassigned'=>'Unassigned','vendors'=>'Vendors','history'=>'Order History','settings'=>'Settings'] as $k=>$label) echo '<a class="nav-tab '.($tab===$k?'nav-tab-active':'').'" href="'.esc_url(self::url($k)).'">'.esc_html($label).'</a>'; echo '</nav>';
+        echo '<div class="wrap"><h1>Roxy Inventory</h1><nav class="nav-tab-wrapper">'; foreach(['dashboard'=>'Stock & Reorder','products'=>'Product Rules','unassigned'=>'Assign Vendors','vendors'=>'Vendors','history'=>'Orders & Receipts','settings'=>'Settings'] as $k=>$label) echo '<a class="nav-tab '.($tab===$k?'nav-tab-active':'').'" href="'.esc_url(self::url($k)).'">'.esc_html($label).'</a>'; echo '</nav>';
         if (!empty($_GET['message'])) echo '<div class="notice notice-'.(($_GET['ok']??'')==='1'?'success':'error').'"><p>'.esc_html(sanitize_text_field(wp_unslash($_GET['message']))).'</p></div>';
         if ($tab==='products') self::products_all(); elseif ($tab==='unassigned') self::unassigned(); elseif ($tab==='vendors') self::vendors(); elseif ($tab==='history') self::history(); elseif ($tab==='settings') self::settings(); elseif ($vendor!=='') self::vendor_order($vendor); else self::dashboard(); echo '</div>';
+    }
+    private static function level(array $p): string {
+        if (($p['tracking_status']??'tracked') !== 'tracked') return 'Not tracked';
+        $qty = (float)$p['on_hand'];
+        $point = (float)$p['reorder_point'];
+        if ($qty <= 0) return StockAlerts::bib($p['name']) ? 'No backup' : 'Out';
+        if ($qty <= $point) return 'Reorder';
+        return $qty < (float)$p['target_stock'] && $qty <= $point + max(1,(float)$p['pack_size']) ? 'Low' : 'Good';
+    }
+    private static function badge(array $p): string {
+        $priority = StockAlerts::priority($p);
+        if ($priority==='discontinued') return '<strong style="color:#50575e">Discontinued</strong>';
+        $flag = $priority==='critical' ? ' <strong style="color:#603b78">Mission critical</strong>' : '';
+        $level = self::level($p);
+        $colors = ['No backup'=>'#fee2e2;color:#991b1b','Out'=>'#fee2e2;color:#991b1b','Reorder'=>'#fee2e2;color:#991b1b','Low'=>'#fef3b0;color:#704400','Good'=>'#dcfce7;color:#166534','Not tracked'=>'#eee;color:#444'];
+        return '<strong style="display:inline-block;padding:3px 7px;border-radius:4px;background:'.$colors[$level].'">'.esc_html($level).'</strong>'.$flag;
+    }
+    private static function stock_summary(array $products): void {
+        $checked = (int)get_option('roxy_inventory_checked_at',0);
+        $history = get_option('roxy_inventory_daily',[]);
+        $incoming = [];
+        $orders = Store::orders_waiting_for_receipt();
+        foreach ($orders as $order) {
+            foreach (json_decode($order['payload'],true) ?: [] as $line) {
+                $id = $line['square_variation_id'] ?? '';
+                if ($id !== '') $incoming[$id] = ($incoming[$id] ?? 0) + (float)$line['quantity'];
+            }
+        }
+        echo '<h2>Inventory health</h2>';
+        if ($checked) echo '<p>Last stock check: '.esc_html(wp_date('M j, g:i a',$checked)).($checked < time()-900 ? ' <strong>Delayed</strong>' : '').'</p>';
+        echo '<p><a href="'.esc_url(self::url('history')).'">Incoming orders: '.count($orders).'</a> &middot; <a href="#vendor-orders">Suggested orders</a></p>';
+        echo '<p>BIB counts exclude the connected box. Shelf coverage estimates use daily stock declines over up to 56 days, after 7 days of data.</p>';
+        usort($products,static fn($a,$b)=>strnatcasecmp($a['vendor']??'', $b['vendor']??'') ?: strnatcasecmp($a['name'],$b['name']));
+        $colors = ['Out'=>'red','No backup'=>'red','Reorder'=>'red','Low'=>'yellow','Good'=>'green'];
+        $totals = array_count_values(array_map([self::class,'level'],$products));
+        $vendors = array_unique(array_column($products,'vendor'));
+        echo '<div id="stock-tools"><label>Vendor <select id="stock-vendor"><option value="">All vendors</option>';
+        foreach ($vendors as $v) echo '<option>'.esc_html($v ?: 'Unassigned').'</option>';
+        echo '</select></label> <label>Sort <select id="stock-sort"><option>Vendor</option><option>Product</option><option>Urgency</option></select></label> <input type="search" aria-label="Search products" placeholder="Search products"> ';
+        foreach (['red'=>'Red: order','yellow'=>'Yellow: low','green'=>'Green: good'] as $color=>$label) {
+            $n=0;
+            foreach ($colors as $level=>$c) if ($color===$c) $n+=$totals[$level]??0;
+            echo '<label style="margin-right:12px"><input type="checkbox" value="'.$color.'" '.($color==='green'?'':'checked').'>'.$label.' ('.$n.')</label>';
+        }
+        echo '<label><input type="checkbox" id="stock-critical"> Mission critical only</label> <label><input type="checkbox" id="stock-incoming"> Incoming only</label> <output></output></div>';
+        echo '<div style="max-height:420px;overflow:auto;margin-top:10px"><table id="stock-list" class="widefat"><thead style="position:sticky;top:0;background:white"><tr><th>Vendor order</th><th>Product</th><th>Status</th><th>Shelf</th><th>Reorder at</th><th>Shelf coverage</th><th>Incoming</th><th>Suggested</th></tr></thead><tbody>';
+        foreach ($products as $p) {
+            $vendor = trim((string)$p['vendor']);
+            $url = $vendor === '' ? self::url('unassigned') : self::url('dashboard').'&vendor='.rawurlencode($vendor);
+            $id = $p['square_variation_id'];
+            $level = self::level($p);
+            $forecast = StockAlerts::forecast($history,$id,(float)$p['on_hand'],(int)floor(time()/86400));
+            echo '<tr data-priority="'.esc_attr(StockAlerts::priority($p)).'" data-color="'.$colors[$level].'"><td><a href="'.esc_url($url).'">'.esc_html($vendor ?: 'Unassigned').'</a></td><td>'.esc_html($p['name']).'</td><td>'.self::badge($p).'</td><td>'.(float)$p['on_hand'].'</td><td>'.(float)$p['reorder_point'].'</td><td>'.esc_html($forecast).'</td><td>'.($incoming[$id]??0).'</td><td>'.self::qty($p).'</td></tr>';
+        }
+        echo '</tbody></table></div>';
+        echo <<<'HTML'
+<script>
+(()=>{
+ const tools=document.querySelector('#stock-tools'), body=document.querySelector('#stock-list tbody');
+ const rows=Array.from(body.rows), vendor=tools.querySelector('select'), sort=tools.querySelector('#stock-sort');
+ const text=(r,i)=>r.cells[i].textContent;
+ function filter(){
+   const search=tools.querySelector('input[type=search]').value.toLowerCase();
+   const incoming=tools.querySelector('#stock-incoming').checked;
+   const critical=tools.querySelector('#stock-critical').checked;
+   const colors=Array.from(tools.querySelectorAll('input[value]:checked'),x=>x.value);
+   let count=0;
+   for(const r of rows){
+     r.hidden=(critical && r.dataset.priority!=='critical') || (vendor.value && vendor.value!==text(r,0)) || !text(r,1).toLowerCase().includes(search)
+       || (incoming ? Number(text(r,6))<=0 : !colors.includes(r.dataset.color));
+     if(!r.hidden) count++;
+   }
+   tools.querySelector('output').textContent=count+' shown';
+ }
+ sort.onchange=()=>{
+   const key=r=>sort.selectedIndex===2?['red','yellow','green'].indexOf(r.dataset.color):text(r,sort.selectedIndex);
+   rows.sort((a,b)=>String(key(a)).localeCompare(String(key(b))) || text(a,1).localeCompare(text(b,1)));
+   body.append(...rows);
+ };
+ tools.addEventListener('input',filter);
+ filter();
+})();
+</script>
+HTML;
     }
     private static function dashboard(): void {
         $last_pull = Store::latest_run('pull');
         $pull_text = $last_pull ? $last_pull['created_at'] . ' — ' . ucfirst((string) $last_pull['status']) . ': ' . $last_pull['message'] : 'No Square pull has run yet.';
-        echo '<p>Pull Square inventory, review suggested quantities, then open a vendor order for final edits. To release an ordered vendor for reordering, employees should record deliveries with Square’s Receive Stock action. Sales, recounts, and manual corrections will not release the order.</p><p><strong>Last Square pull:</strong> ' . esc_html($pull_text) . '</p><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">' . wp_nonce_field('roxy_inventory_pull','_wpnonce',true,false) . '<input type="hidden" name="action" value="roxy_inventory_pull">' . get_submit_button('Pull Inventory from Square','primary','submit',false) . '</form>';
-        $vendors = Store::vendors(); $products = Store::products();
-        echo '<h2>Suggested orders</h2><table class="widefat striped"><thead><tr><th>Vendor</th><th>Items</th><th>Estimated total</th><th>Minimum</th><th>Status</th><th>Action</th></tr></thead><tbody>';
+        echo '<p><strong>Last Square pull:</strong> ' . esc_html($pull_text) . '</p><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">' . wp_nonce_field('roxy_inventory_pull','_wpnonce',true,false) . '<input type="hidden" name="action" value="roxy_inventory_pull">' . get_submit_button('Pull Inventory from Square','primary','submit',false) . '</form>';
+        $vendors = Store::vendors(); $products = StockAlerts::orderable(Store::products());
+        self::stock_summary($products);
+        echo '<h2 id="vendor-orders">Suggested orders</h2><table class="widefat striped"><thead><tr><th>Vendor</th><th>Items</th><th>Estimated total</th><th>Minimum</th><th>Status</th><th>Action</th></tr></thead><tbody>';
         foreach ($vendors as $vendor) {
             $rows = [];
             foreach ($products as $p) { if (strcasecmp((string) $p['vendor'], (string) $vendor['name']) !== 0) continue; $qty = self::qty($p); if ($qty <= 0) continue; $rows[] = ['product'=>$p,'qty'=>$qty]; }
@@ -54,7 +140,7 @@ class Admin {
         $recipient = sanitize_email((string) ($direct ? $vendor['email'] : Settings::get('jason_email')));
         echo '<p>Submit Order sends this order to ' . esc_html($direct ? (string) $vendor['email'] . ' directly and marks it Ordered.' : 'the manager for review. The vendor is contacted manually.') . '</p>';
         $rows = [];
-        foreach (Store::products() as $p) {
+        foreach (StockAlerts::orderable(Store::products()) as $p) {
             if (strcasecmp((string) $p['vendor'], $name) !== 0) continue;
             $qty = self::qty($p);
             $rows[] = ['product' => $p, 'qty' => $qty];
@@ -66,20 +152,63 @@ class Admin {
         $review_products = array_column($rows, 'product');
         echo '<input type="hidden" name="review_token" value="' . esc_attr(self::review_token($vendor,$review_products,$direct,$recipient)) . '"><input type="hidden" name="submission_key" value="' . esc_attr(hash('sha256',wp_generate_uuid4())) . '">';
         echo '<p>All tracked vendor items are shown. Set an item to zero to skip it, or increase a zero quantity to add it intentionally. Unknown costs block ordering; estimates are not verified supplier quotes. Confirmed quotes and free items must include their source and checked date.</p>';
-        echo '<table class="widefat striped" id="roxy-inventory-vendor-review"><thead><tr><th>Product</th><th>On hand</th><th>Pack</th><th>Order qty</th><th>Unit cost</th><th>Line total</th></tr></thead><tbody>';
+        if (!$open) {
+            $cart_key = 'roxy-cart:'.get_current_user_id().':'.self::review_token($vendor,$review_products,$direct,$recipient);
+            echo '<p id="cart-progress" data-key="'.esc_attr($cart_key).'"><output></output> <button type="button" class="button">Clear checks</button> &nbsp; Checks track cart progress only. All positive quantities are submitted.</p>';
+        }
+        echo '<table class="widefat striped" id="roxy-inventory-vendor-review"><thead><tr><th>In cart</th><th>Product</th><th>On hand</th><th>Pack</th><th>Order qty</th><th>Unit cost</th><th>Line total</th></tr></thead><tbody>';
         foreach ($rows as $row) {
             $p = $row['product']; $id = (int) $p['id']; $qty = (int) $row['qty']; $known = self::cost_is_known($p); $cost = $known ? (float)$p['unit_cost'] : 0.0;
             $cost_label = self::cost_review_markup($p);
             $line_label = $known ? '$' . number_format($qty * $cost,2) : ($qty === 0 ? '$0.00' : 'Unknown');
-            echo '<tr><td>' . esc_html($p['name']) . '</td><td>' . esc_html(number_format((float) $p['on_hand'],0)) . '</td><td>' . esc_html(number_format((float) $p['pack_size'],0)) . '</td><td><input class="roxy-order-qty" data-cost="' . esc_attr($known ? $cost : '') . '" data-cost-known="' . esc_attr(self::cost_review_known_flag($p)) . '" name="order_qty[' . $id . ']" type="number" min="0" step="1" value="' . esc_attr($qty) . '" style="width:90px"' . ($open ? ' disabled' : '') . '></td><td>' . $cost_label . '</td><td class="roxy-order-line-total">' . esc_html($line_label) . '</td></tr>';
+            $check = $open ? '' : '<input type="checkbox" autocomplete="off" name="in_cart['.$id.']" value="1" aria-label="In cart: '.esc_attr($p['name']).'">';
+            echo '<tr><td>'.$check.'</td><td>' . esc_html($p['name']) . '</td><td>' . self::badge($p).' '.(float)$p['on_hand'] . '</td><td>' . esc_html(number_format((float) $p['pack_size'],0)) . '</td><td><input class="roxy-order-qty" data-cost="' . esc_attr($known ? $cost : '') . '" data-cost-known="' . esc_attr(self::cost_review_known_flag($p)) . '" name="order_qty[' . $id . ']" type="number" min="0" step="1" value="' . esc_attr($qty) . '" style="width:90px"' . ($open ? ' disabled' : '') . '></td><td>' . $cost_label . '</td><td class="roxy-order-line-total">' . esc_html($line_label) . '</td></tr>';
         }
         $estimate_label = $estimate['incomplete'] ? 'Incomplete — $' . number_format($total,2) . ' known' : '$' . number_format($total,2);
-        echo '</tbody><tfoot><tr><th colspan="5">Estimated total</th><th id="roxy-order-total">' . esc_html($estimate_label) . '</th></tr></tfoot></table><input type="hidden" name="review_complete" value="1">';
+        echo '</tbody><tfoot><tr><th colspan="6">Estimated total</th><th id="roxy-order-total">' . esc_html($estimate_label) . '</th></tr></tfoot></table><input type="hidden" name="review_complete" value="1">';
         if (!$rows) echo '<p>No suggested items for this vendor.</p>';
         if ($open) echo '<p><a class="button" href="' . esc_url(self::url('dashboard')) . '">Back to all vendors</a></p>';
         else echo '<p><button type="submit" class="button button-primary" id="roxy-submit-vendor-order"' . (($rows && !$estimate['incomplete'] && $total >= $minimum) ? '' : ' disabled') . '>Submit Order</button> <span id="roxy-order-minimum" data-minimum="' . esc_attr($minimum) . '">Minimum: $' . number_format($minimum,2) . '</span></p>';
         echo '</form><p><a class="button" href="' . esc_url(self::url('dashboard')) . '">Back to all vendors</a></p>';
         if (!$open) echo '<script>(function(){var t=document.getElementById("roxy-inventory-vendor-review"),b=document.getElementById("roxy-submit-vendor-order"),m=document.getElementById("roxy-order-minimum");if(!t||!b||!m)return;function c(){var total=0,incomplete=false;t.querySelectorAll(".roxy-order-qty").forEach(function(i){var q=Math.max(0,parseInt(i.value||"0",10)),cost=parseFloat(i.dataset.cost||"0"),known=i.dataset.costKnown==="1",cell=i.closest("tr").querySelector(".roxy-order-line-total");if(q>0&&!known){incomplete=true;if(cell)cell.textContent="Unknown";}else if(cell)cell.textContent="$"+(q*cost).toFixed(2);if(known)total+=q*cost;});document.getElementById("roxy-order-total").textContent=incomplete?"Incomplete — $"+total.toFixed(2)+" known":"$"+total.toFixed(2);b.disabled=incomplete||!(total>=parseFloat(m.dataset.minimum||"0"));}t.addEventListener("input",c);})();</script>';
+        if (!$open) echo <<<'HTML'
+<script>
+(()=>{
+ const progress=document.querySelector('#cart-progress'), key=progress.dataset.key;
+ const checks=Array.from(document.querySelectorAll('#roxy-inventory-vendor-review input[type=checkbox]'));
+ const quantity=c=>c.closest('tr').querySelector('.roxy-order-qty');
+ let saved={};
+ try {
+   const data=JSON.parse(localStorage.getItem(key));
+   if(data && Date.now()-data.time<86400000) saved=data.items;
+ } catch {}
+ function refresh(persist=true){
+   let total=0, items={};
+   for(const c of checks){
+     const q=quantity(c);
+     c.disabled=!(Number(q.value)>0);
+     if(c.disabled) c.checked=false;
+     else total++;
+     if(c.checked) items[c.name]=q.value;
+     c.closest('tr').style.backgroundColor=c.checked?'#dcfce7':'';
+   }
+   progress.querySelector('output').textContent=Object.keys(items).length+' of '+total+' in cart ';
+   if(persist) try {
+     if(Object.keys(items).length) localStorage.setItem(key,JSON.stringify({time:Date.now(),items}));
+     else localStorage.removeItem(key);
+   } catch {progress.querySelector('output').textContent+='(not saved) ';}
+ }
+ for(const c of checks){
+   c.checked=saved[c.name]===quantity(c).value;
+   c.onchange=()=>refresh();
+   quantity(c).addEventListener('input',()=>{c.checked=false;refresh();});
+ }
+ progress.querySelector('button').onclick=()=>{checks.forEach(c=>c.checked=false);refresh();};
+ progress.closest('form').addEventListener('submit',()=>{try{localStorage.removeItem(key);}catch{}});
+ refresh(false);
+})();
+</script>
+HTML;
     }
     private static function unassigned(): void {
         $vendors = Store::vendors();
@@ -91,7 +220,7 @@ class Admin {
         foreach ($products as $product) {
             $id = (int) $product['id'];
             $status = $product['tracking_status'] ?? 'tracked';
-            echo '<tr><td>' . esc_html($product['name']) . '</td><td>' . esc_html($product['on_hand']) . '</td><td><select name="vendor[' . esc_attr((string) $id) . ']"><option value="">Unassigned</option>';
+            echo '<tr><td>' . esc_html($product['name']) . '</td><td>' . self::badge($product).' '.(float)$product['on_hand'] . '</td><td><select name="vendor[' . esc_attr((string) $id) . ']"><option value="">Unassigned</option>';
             foreach ($vendors as $vendor) echo '<option value="' . esc_attr($vendor['name']) . '" ' . selected($product['vendor'],$vendor['name'],false) . '>' . esc_html($vendor['name']) . '</option>';
             echo '</select></td><td><select name="tracking_status[' . esc_attr((string) $id) . ']"><option value="tracked" ' . selected($status,'tracked',false) . '>Tracked</option><option value="not_tracked" ' . selected($status,'not_tracked',false) . '>Not tracked</option></select></td></tr>';
         }
@@ -192,7 +321,7 @@ JS;
         }
         if (in_array((string) $selected['status'], ['pending_manager','approval_emailed','ordered'], true)) echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="margin-top:8px" onsubmit="return confirm(\'Cancel this order and release the vendor for a new order?\');">' . wp_nonce_field('roxy_inventory_cancel_order','_wpnonce',true,false) . '<input type="hidden" name="action" value="roxy_inventory_cancel_order"><input type="hidden" name="order_id" value="' . esc_attr((int) $selected['id']) . '">' . get_submit_button('Cancel Order', 'secondary', 'submit', false) . '</form>';
     }
-    private static function qty(array $p): float { if(($p['tracking_status']??'tracked')!=='tracked') return 0; $override = $p['override_qty'] === null || $p['override_qty']==='' ? null : (float)$p['override_qty']; if ($override !== null) return max(0,$override); $need=max(0,(float)$p['target_stock']-(float)$p['on_hand']); if ($need <= 0 || (float)$p['on_hand'] > (float)$p['reorder_point']) return 0; $pack=max(1,(float)$p['pack_size']); return ceil($need/$pack)*$pack; }
+    private static function qty(array $p): float { if(StockAlerts::priority($p)==='discontinued') return 0; if(($p['tracking_status']??'tracked')!=='tracked') return 0; $override = $p['override_qty'] === null || $p['override_qty']==='' ? null : (float)$p['override_qty']; if ($override !== null) return max(0,$override); $need=max(0,(float)$p['target_stock']-(float)$p['on_hand']); if ($need <= 0 || (float)$p['on_hand'] > (float)$p['reorder_point']) return 0; $pack=max(1,(float)$p['pack_size']); return ceil($need/$pack)*$pack; }
     public static function verified_positive_cost($value): bool {
         return is_numeric($value) && is_finite((float)$value) && (float)$value > 0;
     }
@@ -249,6 +378,7 @@ JS;
         $s = Settings::all();
         echo '<h2>Inventory settings</h2><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">' . wp_nonce_field('roxy_inventory_save_settings','_wpnonce',true,false) . '<input type="hidden" name="action" value="roxy_inventory_save_settings"><table class="form-table">';
         echo '<tr><th>Manager approval email</th><td><input type="email" class="regular-text" name="jason_email" value="' . esc_attr($s['jason_email']) . '"><p class="description">Orders go here for review unless direct vendor sending is enabled.</p></td></tr>';
+        echo '<tr><th>Zero-stock alerts</th><td><input type="email" class="regular-text" required name="admin_alert_email" value="'.esc_attr($s['admin_alert_email']).'"><p class="description">Square counts checked every five minutes. One alert per stockout, reset after restocking.</p></td></tr>';
         echo '<tr><th>Timezone</th><td><input class="regular-text" name="timezone" value="' . esc_attr($s['timezone']) . '"></td></tr>';
         echo '<tr><th>Nightly pull</th><td><label><input type="checkbox" name="schedule_enabled" value="1" ' . checked($s['schedule_enabled'],'1',false) . '> Pull automatically</label> at <input type="time" name="schedule_time" value="' . esc_attr($s['schedule_time']) . '"><p class="description">Inventory pulls do not send order emails.</p></td></tr>';
         echo '<tr><th>Direct vendor sending</th><td><label><input type="checkbox" name="direct_vendor_sending_enabled" value="1" ' . checked($s['direct_vendor_sending_enabled'],'1',false) . '> Bypass manager approval for email vendors</label><p class="description">Submit Order emails the vendor address configured under Vendors and marks the order Ordered. Portal and pickup orders still go to the manager.</p></td></tr>';
@@ -407,7 +537,7 @@ JS;
                 $direct = Settings::get('direct_vendor_sending_enabled') === '1' && $fresh_vendor['order_method'] === 'email';
                 $recipient = (string) ($direct ? $fresh_vendor['email'] : Settings::get('jason_email'));
                 if (!is_email($recipient)) throw new \RuntimeException('Add a valid order recipient email before submitting.');
-                $products = array_values(array_filter(Store::products(), static fn($p)=>strcasecmp((string)$p['vendor'],$vendor)===0));
+                $products = array_values(array_filter(StockAlerts::orderable(Store::products()), static fn($p)=>strcasecmp((string)$p['vendor'],$vendor)===0));
                 [$lines,$total] = self::reviewed_lines($fresh_vendor,$products,$_POST,$direct,$recipient);
                 $id = Store::create_order((string)$fresh_vendor['name'],$lines,$total,(float)$fresh_vendor['minimum_amount'],'email_sending',$key);
                 $email = self::order_email($fresh_vendor, $lines, $total, $id, $direct, $recipient);
@@ -461,6 +591,7 @@ JS;
             if (!self::cost_is_known($p)) throw new \RuntimeException('Set a positive estimate/confirmed cost or explicitly mark the item Free before ordering.');
             $line_total=round($q*(float)$p['unit_cost'],2);
             $lines[]=['product'=>(string)$p['name'],'square_variation_id'=>(string)$p['square_variation_id'],'on_hand'=>(float)$p['on_hand'],'quantity'=>$q,'pack_size'=>(float)$p['pack_size'],'unit_cost'=>(float)$p['unit_cost'],'unit_cost_status'=>(string)($p['unit_cost_status']??'estimate'),'unit_cost_source'=>(string)($p['unit_cost_source']??''),'unit_cost_checked_at'=>(string)($p['unit_cost_checked_at']??''),'supplier_sku'=>(string)($p['supplier_sku']??''),'line_total'=>$line_total];
+            if (($input['in_cart'][$p['id']] ?? '') === '1') $lines[count($lines)-1]['added_to_cart'] = true;
             $total+=$line_total;
         }
         $total=round($total,2);
@@ -637,7 +768,59 @@ JS;
         wp_safe_redirect(add_query_arg(['tab'=>'history','message'=>$message,'ok'=>'1'], self::url('history')));
         exit;
     }
+    private const PRIORITY_LABELS = ['standard'=>'Standard','critical'=>'Mission critical','discontinued'=>'Discontinued'];
+
+    private static function priorities(array $products): void {
+        echo '<details id="inventory-priorities"><summary style="cursor:pointer;margin:16px 0;font-weight:bold">Product priorities and discontinued items</summary>';
+        echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'">'.wp_nonce_field('roxy_inventory_priorities','_wpnonce',true,false);
+        echo '<input type="hidden" name="action" value="roxy_inventory_priorities"><input type="hidden" name="revision" value="'.esc_attr(hash('sha256',wp_json_encode(get_option(StockAlerts::PRIORITIES,[])))).'">';
+        echo '<p>Discontinued items stay in Square and order history but leave stock alerts and order suggestions.</p>';
+        echo '<p><input type="search" placeholder="Search products or vendors" aria-label="Search priorities"> <button type="submit" class="button button-primary">Save priorities</button></p>';
+        echo '<div style="max-height:400px;overflow:auto"><table class="widefat striped"><thead><tr><th>Vendor</th><th>Product</th><th>Priority</th></tr></thead><tbody>';
+        foreach ($products as $p) {
+            echo '<tr><td>'.esc_html($p['vendor']).'</td><td>'.esc_html($p['name']).'</td><td><select name="priority['.esc_attr($p['square_variation_id']).']" aria-label="'.esc_attr($p['name']).'">';
+            foreach (self::PRIORITY_LABELS as $key=>$label) echo '<option value="'.$key.'" '.selected(StockAlerts::priority($p),$key,false).'>'.$label.'</option>';
+            echo '</select></td></tr>';
+        }
+        echo '</tbody></table></div><input type="hidden" name="complete" value="1"></form></details>';
+        echo <<<'HTML'
+<script>
+document.querySelector('#inventory-priorities input[type=search]').oninput=function(){
+    const query=this.value.toLowerCase();
+    for(const row of this.form.querySelectorAll('tbody tr')){
+        row.hidden=![row.cells[0],row.cells[1]].some(cell=>cell.textContent.toLowerCase().includes(query));
+    }
+};
+</script>
+HTML;
+    }
+
+    public static function save_priorities(): void {
+        self::guard();
+        check_admin_referer('roxy_inventory_priorities');
+        try {
+            Store::with_lock('pull', static function(){
+                $before = get_option(StockAlerts::PRIORITIES,[]);
+                $next = $before;
+                $rows = $_POST['priority'] ?? null;
+                if (($_POST['complete']??'')!=='1' || !is_array($rows) || ($_POST['revision']??'')!==hash('sha256',wp_json_encode($before))) {
+                    throw new \RuntimeException('Incomplete or outdated priorities. Refresh and retry.');
+                }
+                foreach (Store::products() as $p) {
+                    $id = $p['square_variation_id'];
+                    $value = $rows[$id] ?? null;
+                    if (!is_string($value) || !isset(self::PRIORITY_LABELS[$value])) throw new \RuntimeException('Products changed. Refresh and retry.');
+                    if ($value==='standard') unset($next[$id]);
+                    else $next[$id]=$value;
+                }
+                if ($before!==$next && !update_option(StockAlerts::PRIORITIES,$next,false)) throw new \RuntimeException('Could not save priorities.');
+            });
+        } catch (\Throwable $e) { self::redirect('products',$e->getMessage(),false); }
+        self::redirect('products','Product priorities saved.',true);
+    }
+
     private static function products_all(): void {
+        self::priorities(Store::products());
         $vendors = Store::vendors();
         echo '<h2>Products</h2><p>Change product rules, then save all rows at once.</p>';
         echo '<form id="roxy-inventory-products" method="post" action="' . esc_url(admin_url('admin-post.php')) . '">' . wp_nonce_field('roxy_inventory_products_bulk_save','_wpnonce',true,false);
@@ -646,7 +829,7 @@ JS;
         echo '<input type="hidden" name="action" value="roxy_inventory_products_bulk_save"><table class="widefat striped"><thead><tr><th>Product</th><th>On hand</th><th>Vendor</th><th>Pack</th><th>Reorder</th><th>Target</th><th>Unit cost</th><th>Confidence</th><th>Source</th><th>Checked</th><th>Supplier SKU</th><th>Override</th><th>Suggested</th></tr></thead><tbody>';
         foreach ($products as $product) {
             $id = (int) $product['id'];
-            $on_hand = number_format((float) $product['on_hand'], 0, '.', '');
+            $on_hand = (float)$product['on_hand'];
             $pack = number_format((float) $product['pack_size'], 0, '.', '');
             $reorder = number_format((float) $product['reorder_point'], 0, '.', '');
             $target = number_format((float) $product['target_stock'], 0, '.', '');
@@ -656,7 +839,7 @@ JS;
             $cost_source = (string)($product['unit_cost_source'] ?? '');
             $cost_checked = (string)($product['unit_cost_checked_at'] ?? '');
             $supplier_sku = (string)($product['supplier_sku'] ?? '');
-            echo '<tr><td>' . esc_html($product['name']) . '</td><td>' . esc_html($on_hand) . '</td><td><select name="vendor[' . $id . ']"><option value="">Unassigned</option>';
+            echo '<tr><td>' . esc_html($product['name']) . '</td><td>' . self::badge($product).' '.$on_hand . '</td><td><select name="vendor[' . $id . ']"><option value="">Unassigned</option>';
             foreach ($vendors as $vendor) echo '<option value="' . esc_attr($vendor['name']) . '"' . selected($product['vendor'],$vendor['name'],false) . '>' . esc_html($vendor['name']) . '</option>';
             echo '</select></td><td><input name="pack_size[' . $id . ']" type="number" min="1" step="1" value="' . esc_attr($pack) . '"></td><td><input name="reorder_point[' . $id . ']" type="number" min="0" step="1" value="' . esc_attr($reorder) . '"></td><td><input name="target_stock[' . $id . ']" type="number" min="0" step="1" value="' . esc_attr($target) . '"></td><td><input name="unit_cost[' . $id . ']" type="number" min="0" step="0.01" value="' . esc_attr($cost) . '"></td>';
             echo '<td><select name="unit_cost_status[' . $id . ']">';

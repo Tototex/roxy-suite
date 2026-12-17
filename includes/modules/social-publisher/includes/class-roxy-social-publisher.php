@@ -22,6 +22,10 @@ final class Publisher {
     public static function owns_worker_lock(): bool { return self::owns_lock(); }
     public static function worker_claim(): ?array { return self::$claim; }
 
+    public static function instagram_is_processing(string $message): bool {
+        return preg_match('/Instagram (?:video|image) is still processing/i', $message) === 1;
+    }
+
     private static function save_result(int $id, string $status, string $error = '', string $facebook_id = '', string $instagram_id = ''): bool {
         return self::owns_lock() && Store::update_publish_result($id, $status, $error, $facebook_id, $instagram_id, self::$claim);
     }
@@ -38,7 +42,7 @@ final class Publisher {
                 return self::save_result((int) $stale_id, 'needs_review', $error);
             });
         }
-        $rows = $wpdb->get_results($wpdb->prepare('SELECT * FROM ' . Store::table_name() . ' WHERE ((status = %s) OR (status = %s AND instagram_media_id IS NULL AND (last_error LIKE %s OR last_error LIKE %s))) AND scheduled_for <= %s ORDER BY scheduled_for ASC, id ASC LIMIT 3', 'approved', 'failed', '%Instagram video is still processing%', '%Media ID is not available%', current_time('mysql')), ARRAY_A) ?: [];
+        $rows = $wpdb->get_results($wpdb->prepare('SELECT * FROM ' . Store::table_name() . ' WHERE ((status = %s) OR (status = %s AND instagram_media_id IS NULL AND (last_error LIKE %s OR last_error LIKE %s OR last_error LIKE %s))) AND scheduled_for <= %s ORDER BY scheduled_for ASC, id ASC LIMIT 3', 'approved', 'failed', '%Instagram video is still processing%', '%Instagram image is still processing%', '%Media ID is not available%', current_time('mysql')), ARRAY_A) ?: [];
         foreach ($rows as $row) {
             if (self::requires_removal_review($row)) {
                 self::with_lock((int) $row['id'], static function () use ($row) {
@@ -63,9 +67,10 @@ final class Publisher {
                 continue;
             }
             $attempt = 0;
-            if ((string) ($row['status'] ?? '') === 'failed' && stripos((string) ($row['last_error'] ?? ''), 'Instagram video is still processing') !== false) {
+            if ((string) ($row['status'] ?? '') === 'failed' && self::instagram_is_processing((string) ($row['last_error'] ?? ''))) {
                 $attempt = 5;
                 if (preg_match('/status check ([0-4]) of 5/i', (string) ($row['last_error'] ?? ''), $match)) $attempt = (int) $match[1] + 1;
+                if (wp_next_scheduled('roxy_social_video_status_retry', [(int) $row['id'], $attempt])) continue;
             }
             self::queue_publish((int) $row['id'], $attempt);
         }
@@ -109,13 +114,13 @@ final class Publisher {
         });
     }
 
-    /** Queue one bounded status poll for a failed video container; never republish other failures. */
+    /** Queue one bounded status poll. Keep the existing hook and callback for queued video checks. */
     public static function queue_video_status_retry(int $id, int $video_attempt): bool {
         if ($video_attempt < 1 || $video_attempt > 5) return false;
         $row = Store::find($id);
         if (!$row || (string) ($row['status'] ?? '') !== 'failed'
             || empty($row['instagram_container_id']) || !empty($row['instagram_media_id'])
-            || stripos((string) ($row['last_error'] ?? ''), 'Instagram video is still processing') === false) return false;
+            || !self::instagram_is_processing((string) ($row['last_error'] ?? ''))) return false;
         if (!preg_match('/status check ([0-4]) of 5/i', (string) ($row['last_error'] ?? ''), $match)
             || $video_attempt !== (int) $match[1] + 1) return false;
         return self::queue_publish($id, $video_attempt);
@@ -317,6 +322,11 @@ final class Publisher {
         $platform = (string) ($row['platform'] ?? 'both');
         if (self::requires_removal_review($row)) return false;
         if (!in_array($platform, ['facebook', 'instagram', 'both'], true)) return false;
+        if ($platform !== 'instagram' && empty($row['facebook_post_id']) && !empty($row['showing_ids'])
+            && !Campaigns::facebook_movie_caption_is_ready($row)) {
+            self::save_result($id, 'needs_review', 'Before publishing to Facebook, verify the movie showtimes and add the Roxy tickets link.');
+            return false;
+        }
         if (($platform !== 'instagram' && empty($row['facebook_post_id']) && (Meta::page_id() === '' || Meta::page_access_token() === ''))
             || ($platform !== 'facebook' && empty($row['instagram_media_id']) && (Meta::instagram_user_id() === '' || Meta::access_token() === ''))) {
             self::save_result($id, 'failed', 'Connect the selected platform before publishing.');
@@ -324,9 +334,11 @@ final class Publisher {
         }
         if ($id <= 0 || $caption === '' || ($media_url === '' && $platform !== 'facebook')) { self::save_result($id, 'failed', 'The draft is missing public media or post text.'); return false; }
         if (!self::save_result($id, 'publishing')) return false;
+        $facebook_caption = class_exists(Tracking::class) ? Tracking::caption($caption, 'facebook', $id) : $caption;
+        $instagram_caption = class_exists(Tracking::class) ? Tracking::caption($caption, 'instagram', $id) : $caption;
         $facebook = ($platform === 'instagram' || !empty($row['facebook_post_id'])) ? [] : (count($media_urls) > 1
-            ? self::publish_facebook_album($media_urls, $caption)
-            : self::publish_facebook($media_url, $caption, (string) ($row['media_type'] ?? 'image')));
+            ? self::publish_facebook_album($media_urls, $facebook_caption)
+            : self::publish_facebook($media_url, $facebook_caption, (string) ($row['media_type'] ?? 'image')));
         if (!empty($facebook['id'])) {
             if (!self::save_result($id,'publishing','',(string)$facebook['id'])) {self::save_result($id,'needs_review','Facebook accepted the post but its ID could not be saved. Review remote posts before any retry.');return false;}
             $row['facebook_post_id']=(string)$facebook['id'];
@@ -358,20 +370,21 @@ final class Publisher {
             }
         }
         $instagram = ($platform === 'facebook' || !empty($row['instagram_media_id'])) ? [] : (count($media_urls) > 1
-            ? self::publish_instagram_carousel($media_urls, $caption, $id, (string) ($row['instagram_container_id'] ?? ''))
-            : self::publish_instagram($media_url, $caption, (string) ($row['media_type'] ?? 'image'), $id, (string) ($row['instagram_container_id'] ?? ''), $replace_confirmed_expired_video_container));
+            ? self::publish_instagram_carousel($media_urls, $instagram_caption, $id, (string) ($row['instagram_container_id'] ?? ''))
+            : self::publish_instagram($media_url, $instagram_caption, (string) ($row['media_type'] ?? 'image'), $id, (string) ($row['instagram_container_id'] ?? ''), $replace_confirmed_expired_video_container));
         if (!empty($instagram['id'])) {
             if (!self::save_result($id,'publishing','',(string)($facebook['id']??''),(string)$instagram['id'])) {self::save_result($id,'needs_review','Instagram accepted the post but its ID could not be saved. Review remote posts before retrying.');return false;}
             $row['instagram_media_id']=(string)$instagram['id'];
         }
-        if (!empty($instagram['error']) && stripos((string) $instagram['error'], 'Instagram video is still processing') !== false) {
-            $instagram['error'] = 'Instagram video is still processing (status check ' . $video_attempt . ' of 5).';
+        if (!empty($instagram['processing'])) {
+            $waiting = 'Instagram ' . ($row['media_type'] === 'video' ? 'video' : 'image') . ' is still processing';
+            $instagram['error'] = $waiting . ' (status check ' . $video_attempt . ' of 5).';
             if ($video_attempt >= 5) {
-                $instagram['error'] = 'Instagram video is still processing after five scheduled status checks. Review the container and retry manually.';
+                $instagram['error'] = $waiting . ' after five scheduled status checks. Review the container and retry manually.';
                 $instagram['ambiguous'] = true;
             } elseif (!wp_next_scheduled('roxy_social_video_status_retry', [$id, $video_attempt + 1])
                 && !wp_schedule_single_event(time() + 60, 'roxy_social_video_status_retry', [$id, $video_attempt + 1])) {
-                $instagram['error'] = 'Instagram video is still processing, but its automatic retry could not be scheduled. Review the container and retry manually.';
+                $instagram['error'] = $waiting . ', but its automatic retry could not be scheduled. Review the container and retry manually.';
                 $instagram['ambiguous'] = true;
             }
         }
@@ -483,24 +496,23 @@ final class Publisher {
         $container = $existing_container_id !== '' ? ['id' => $existing_container_id] : self::request($endpoint, $body);
         if (!empty($container['error']) || empty($container['id'])) return $container;
         if (!Store::set_instagram_container_id($post_id, (string) $container['id'], self::$claim)) return ['error'=>'Instagram container ID could not be saved. Review before retrying.','ambiguous'=>true];
-        if ($type === 'video') {
-            if ($existing_container_id === '') return ['error' => 'Instagram video is still processing; the scheduler will retry automatically.'];
-            $status = self::get('https://graph.facebook.com/' . rawurlencode((string) $container['id']), ['fields' => 'status_code,status', 'access_token' => Meta::access_token()]);
-            if (!empty($status['error'])) return ['error' => 'Instagram video status could not be verified. Review the provider response before retrying.'];
-            $status_code = $status['status_code'] ?? '';
-            if ($status_code === 'IN_PROGRESS') return ['error' => 'Instagram video is still processing; the scheduler will retry automatically.'];
-            if ($status_code === 'ERROR' || $status_code === 'EXPIRED') {
-                if (!Store::clear_instagram_container_id($post_id, self::$claim)) return ['error' => 'Instagram video container reached terminal status but its local identity could not be cleared. Review before retrying.', 'ambiguous' => true];
-                if ($status_code === 'EXPIRED' && $replace_confirmed_expired_video_container) {
-                    return self::publish_instagram($url, $caption, $type, $post_id, '', false);
-                }
-                return ['error' => $status_code === 'ERROR'
-                    ? 'Instagram video processing failed; review the draft before creating a fresh container.'
-                    : 'Instagram video container expired before publication. Review the draft before creating a fresh container.'];
+        if ($type === 'video' && $existing_container_id === '') return ['processing' => true];
+        $kind = $type === 'video' ? 'video' : 'image';
+        $status = self::get('https://graph.facebook.com/' . rawurlencode((string) $container['id']), ['fields' => 'status_code,status', 'access_token' => Meta::access_token()]);
+        if (!empty($status['error'])) return ['error' => 'Instagram ' . $kind . ' status could not be verified. Review the provider response before retrying.', 'ambiguous' => $kind === 'image'];
+        $status_code = $status['status_code'] ?? '';
+        if ($status_code === 'IN_PROGRESS') return ['processing' => true];
+        if ($status_code === 'ERROR' || $status_code === 'EXPIRED') {
+            if (!Store::clear_instagram_container_id($post_id, self::$claim)) return ['error' => 'Instagram ' . $kind . ' container reached terminal status but its local identity could not be cleared. Review before retrying.', 'ambiguous' => true];
+            if ($status_code === 'EXPIRED' && $kind === 'video' && $replace_confirmed_expired_video_container) {
+                return self::publish_instagram($url, $caption, $type, $post_id, '', false);
             }
-            if ($status_code === 'PUBLISHED') return ['error' => 'Instagram reports this container is already published but no media ID is recorded. Review the account before retrying.', 'ambiguous' => true];
-            if ($status_code !== 'FINISHED') return ['error' => 'Instagram returned an unknown video-container status. Review the provider account before retrying.', 'ambiguous' => true];
+            return ['error' => $status_code === 'ERROR'
+                ? 'Instagram ' . $kind . ' processing failed; review the draft before creating a fresh container.'
+                : 'Instagram ' . $kind . ' container expired before publication. Review the draft before creating a fresh container.'];
         }
+        if ($status_code === 'PUBLISHED') return ['error' => 'Instagram reports this container is already published but no media ID is recorded. Review the account before retrying.', 'ambiguous' => true];
+        if ($status_code !== 'FINISHED') return ['error' => 'Instagram returned an unknown ' . $kind . '-container status. Review the provider account before retrying.', 'ambiguous' => true];
         $publish_url = 'https://graph.facebook.com/' . rawurlencode(Meta::instagram_user_id()) . '/media_publish';
         $publish_body = ['creation_id' => $container['id'], 'access_token' => Meta::access_token()];
         // A publish request may succeed remotely even when its response is

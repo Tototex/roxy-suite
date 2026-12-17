@@ -97,9 +97,15 @@ class CPT {
   public static function render_metabox($post): void {
     wp_nonce_field('roxy_showing_save', 'roxy_showing_nonce');
 
-    $is_new_showing = self::is_new_showing($post);
-    $schedule_rows = $is_new_showing ? self::default_schedule_rows() : [];
+    $pending_schedule = json_decode((string) get_post_meta($post->ID, '_roxy_pending_schedule', true), true);
+    $is_new_showing = self::is_new_showing($post) || !empty($pending_schedule);
+    $schedule_rows = is_array($pending_schedule) && $pending_schedule ? $pending_schedule : ($is_new_showing ? self::default_schedule_rows() : []);
     $use_schedule_builder = $is_new_showing;
+
+    $schedule_error = (string) get_post_meta($post->ID, '_roxy_schedule_error', true);
+    if ($schedule_error !== '') {
+      echo '<div class="notice notice-error inline"><p><strong>Schedule not saved.</strong> ' . esc_html($schedule_error) . ' Your schedule rows are retained below. Correct the conflict and save again.</p></div>';
+    }
 
     $start = get_post_meta($post->ID, '_roxy_start', true);
     $duration_minutes = get_post_meta($post->ID, '_roxy_duration_minutes', true);
@@ -493,21 +499,30 @@ class CPT {
 
     if ($use_schedule_builder) {
       if (!empty($schedule_rows)) {
+        // Keep the submitted rows available if a room conflict rolls back generation.
+        update_post_meta($post_id, '_roxy_pending_schedule', json_encode($schedule_rows));
         $first = array_shift($schedule_rows);
-        $saved = self::save_start_with_room_lock($post_id, (string) $first['start'], static function () use ($post_id, $first, $post, $schedule_rows, $shared_meta) {
+        $saved = self::save_start_with_room_lock($post_id, (string) $first['start'], static function () use ($post_id, $first, $post, $schedule_rows, $shared_meta, $capacity) {
           update_post_meta($post_id, '_roxy_start', $first['start']);
           update_post_meta($post_id, '_roxy_pricing_profile', $first['profile']);
           if ((string) get_post_meta($post_id, '_roxy_start', true) !== (string) $first['start']) return new \WP_Error('showing_start_write', 'The first scheduled showing time could not be verified.');
 
           if ((string) get_post_meta($post_id, '_roxy_schedule_generated', true) !== '1') {
-            $created = self::create_additional_showings_from_schedule($post_id, $post, $schedule_rows, $shared_meta);
+            $created = self::create_additional_showings_from_schedule($post_id, $post, $schedule_rows, $shared_meta + ['_roxy_capacity' => $capacity]);
             if (is_wp_error($created)) return $created;
             update_post_meta($post_id, '_roxy_schedule_generated', '1');
             if ((string) get_post_meta($post_id, '_roxy_schedule_generated', true) !== '1') return new \WP_Error('showing_schedule_write', 'The generated schedule could not be verified.');
           }
           return true;
         });
-        if (!$saved) return;
+        if (!$saved) {
+          if ((string) get_post_meta($post_id, '_roxy_schedule_error', true) === '') {
+            update_post_meta($post_id, '_roxy_schedule_error', 'One or more scheduled showings could not be created.');
+          }
+          return;
+        }
+        delete_post_meta($post_id, '_roxy_pending_schedule');
+        delete_post_meta($post_id, '_roxy_schedule_error');
         return;
       }
     }
@@ -518,8 +533,11 @@ class CPT {
       update_post_meta($post_id, '_roxy_pricing_profile', $default_profile);
       return (string) get_post_meta($post_id, '_roxy_start', true) === $start;
     };
-    if ($start === '') $write_start();
-    else self::save_start_with_room_lock($post_id, $start, $write_start);
+    $saved = $start === '' ? $write_start() : self::save_start_with_room_lock($post_id, $start, $write_start);
+    if ($saved) {
+      delete_post_meta($post_id, '_roxy_pending_schedule');
+      delete_post_meta($post_id, '_roxy_schedule_error');
+    }
   }
 
   private static function save_start_with_room_lock(int $post_id, string $start, callable $write): bool {
@@ -527,6 +545,9 @@ class CPT {
     $result = roxy_eb_with_showing_time_lock($start, $post_id, $write);
     if (is_wp_error($result)) {
       set_transient('roxy_st_room_conflict_' . get_current_user_id(), $result->get_error_message(), MINUTE_IN_SECONDS);
+      if (get_post_meta($post_id, '_roxy_pending_schedule', true) !== '') {
+        update_post_meta($post_id, '_roxy_schedule_error', $result->get_error_message());
+      }
       return false;
     }
     return $result === true;

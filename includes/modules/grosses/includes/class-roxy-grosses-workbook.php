@@ -364,6 +364,14 @@ class Workbook {
     $report_date = $end_month_key . '-01';
     $period_label = self::period_label($year, $month, $end_year, $end_month);
 
+    if (!$is_test_send && function_exists('apply_filters')) {
+      $to = apply_filters('roxy_grosses_advertiser_recipients', $to, $year, $month, $end_year, $end_month);
+      $to = array_values(array_unique(array_filter($to, 'is_email')));
+      if (!$to && class_exists('\\RoxyAdvertising\\Module') && \RoxyAdvertising\Module::settings()['report_source'] === 'managed') {
+        return ['success'=>true, 'message'=>'No reviewed advertising campaigns are eligible for this reporting period.', 'skipped'=>true];
+      }
+    }
+
     if (!$to) {
       $message = $is_test_send ? 'No admin alert email is configured for advertiser tests.' : 'No advertiser email addresses are configured.';
       Store::insert_log('send_advertiser_summary', $mode, null, $report_date, false, $message);
@@ -487,7 +495,8 @@ class Workbook {
       }
 
       try {
-        $sent = wp_mail($mail_to, $subject, $body, $headers, [$workbook_path]);
+        $advertiser_headers = apply_filters('roxy_grosses_advertiser_email_headers', $headers);
+        $sent = wp_mail($mail_to, $subject, $body, $advertiser_headers, [$workbook_path]);
       } catch (\Throwable $error) {
         $recorded = EmailOutbox::finish((int) $claim['id'], 'uncertain', 'wp_mail threw: ' . substr($error->getMessage(), 0, 1500));
         throw new \RuntimeException($recorded
@@ -505,6 +514,7 @@ class Workbook {
       }
 
       $message = 'Advertiser summary sent to ' . implode(', ', $to) . ' for ' . $period_label . '.';
+      if (!$is_test_send && function_exists('do_action')) do_action('roxy_grosses_advertiser_sent', $to, $month_key, $end_month_key);
       Store::insert_log('send_advertiser_summary', $mode, null, $report_date, true, $message, [
         'month' => $month_key,
         'end_month' => $end_month_key,

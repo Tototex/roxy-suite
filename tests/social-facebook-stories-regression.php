@@ -65,6 +65,17 @@ namespace {
         ++$checks;
         echo 'PASS: ' . $message . PHP_EOL;
     };
+    $plan = new \ReflectionMethod(\RoxySocial\FacebookStories::class, 'segment_plan');
+    $plan->setAccessible(true);
+    foreach ([15.015, 58.934, 59.5, 59.501, 60.0, 60.1, 103.0, 119.0, 120.0, 345.83] as $duration) {
+        [$count, $seconds] = $plan->invoke(null, $duration, false);
+        $assert($count === (int) ceil($duration / 59.5) && $seconds <= 59.5
+            && abs($count * $seconds - $duration) < 0.000001,
+            'balanced segment plan preserves all ' . $duration . ' seconds below the upload limit');
+        if ($duration <= 59.5) $assert($count === 1, 'short trailer stays in one Story: ' . $duration);
+        if ($duration > 59.5) $assert($seconds > 29, 'long video has no tiny final tail: ' . $duration);
+    }
+    $assert($plan->invoke(null, 58.934, true) === [2, 58], 'existing uploads retain legacy segment boundaries');
     $root = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'roxy-story-fixture-' . bin2hex(random_bytes(5));
     if (!mkdir($root, 0700, true)) throw new \RuntimeException('Could not create the private media fixture directory.');
     $GLOBALS['story_fixture_temp_dir'] = rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'roxy-story-8001-' . str_repeat('a', 10);

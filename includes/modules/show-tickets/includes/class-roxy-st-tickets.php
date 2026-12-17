@@ -21,6 +21,7 @@ class Tickets {
   private const QR_RATE_LIMIT_MAX = 60;
   private const DOOR_STATS_CACHE_TTL = 5;
   private static ?Issuance $issuance = null;
+  private static array $email_qrs = [];
   private static array $admin_item_save_orders = [];
   private static array $deleted_ticket_order_items = [];
   /** Refund creation leases serialize persisted refund allocation with admission. */
@@ -59,6 +60,7 @@ class Tickets {
     add_action('woocommerce_view_order', [__CLASS__, 'render_order_tickets'], 25, 1);
     add_action('woocommerce_order_details_after_order_table', [__CLASS__, 'render_order_tickets_from_order'], 25, 1);
     add_action('woocommerce_email_after_order_table', [__CLASS__, 'render_order_tickets_in_email'], 25, 4);
+    add_action('phpmailer_init', [__CLASS__, 'embed_ticket_qrs'], 5);
   }
 
   public static function register_post_type(): void {
@@ -766,8 +768,9 @@ class Tickets {
     if (!$order) return;
     static $rendered = [];
     $order_id = (int) $order->get_id();
-    if (isset($rendered[$order_id])) return;
-    $rendered[$order_id] = true;
+    $context = ($is_email ? 'email:' : 'page:') . $order_id;
+    if (isset($rendered[$context])) return;
+    $rendered[$context] = true;
     if((int)self::order_meta_value($order,'_roxy_seat_review')===1) {
       echo '<section class="woocommerce-order-details roxy-st-tickets"><h2>Your Tickets</h2><p>Your order requires a seat availability review. Please contact the theater. Payment records are preserved; no automatic refund was made. Tickets are not valid for admission until this is resolved.</p></section>';
       return;
@@ -804,6 +807,13 @@ class Tickets {
       $state = (string) get_post_meta($ticket_id, self::META_STATE, true);
       $checked_in = (int) get_post_meta($ticket_id, self::META_CHECKED_IN, true) === 1;
       $qr_url = self::qr_image_url($token);
+      $src = esc_url($qr_url);
+      if ($is_email) {
+        self::$email_qrs[$qr_url] = $token;
+      } else {
+        $png = self::ticket_png($token);
+        if ($png !== '') $src = 'data:image/png;base64,' . base64_encode($png);
+      }
 
       echo '<div style="border:1px solid #ddd;border-radius:12px;padding:16px;text-align:center">';
       echo '<div style="font-weight:800;font-size:18px;line-height:1.25;margin-bottom:4px">' . esc_html($showing_title) . '</div>';
@@ -811,7 +821,7 @@ class Tickets {
         echo '<div style="font-weight:700;opacity:.9;margin-bottom:6px">' . esc_html($showing_when) . '</div>';
       }
       echo '<div style="opacity:.8;margin-bottom:12px">' . esc_html($ticket_label) . '</div>';
-      echo '<img src="' . esc_url($qr_url) . '" alt="Ticket QR" style="width:200px;height:200px;max-width:100%;margin:0 auto 10px;display:block" />';
+      echo '<img src="' . $src . '" alt="Ticket QR" style="width:200px;height:200px;max-width:100%;margin:0 auto 10px;display:block" />';
       echo '<div style="font-size:16px;font-weight:800;margin-bottom:4px">' . esc_html($customer_name !== '' ? $customer_name : 'Guest') . '</div>';
       echo '<div style="font-size:13px;opacity:.85;margin-bottom:8px">Order #' . esc_html((string) $order_id) . '</div>';
       echo '<div style="font-size:12px;word-break:break-all;opacity:.8;margin-bottom:8px">' . esc_html($token) . '</div>';
@@ -1849,6 +1859,43 @@ class Tickets {
     foreach ($showing_ids as $showing_id) {
       self::invalidate_door_stats_cache($showing_id);
     }
+  }
+
+  private static function ticket_png(string $token): string {
+    if ($token === '' || !class_exists('\QRCode') || !function_exists('imagepng')) return '';
+    ob_start();
+    try {
+      $qr = new \QRCode($token, ['w'=>320, 'h'=>320, 'wq'=>4, 'p'=>0, 'md'=>1]);
+      if (!imagepng($qr->render_image())) return '';
+      $data = (string) ob_get_contents();
+      return str_starts_with($data, "\x89PNG\r\n\x1a\n") ? $data : '';
+    } catch (\Throwable $e) {
+      return '';
+    } finally {
+      ob_end_clean();
+    }
+  }
+
+  // WooCommerce can re-encode URL entities. Match only ticket URLs rendered
+  // for this request and present in this message; never fetch external images.
+  public static function embed_ticket_qrs($mailer): void {
+    if (!self::$email_qrs || empty($mailer->Body) || !method_exists($mailer, 'addStringEmbeddedImage')) return;
+    $body = preg_replace_callback('~(<img\b[^>]*?\ssrc=["\x27])([^"\x27]+)(["\x27])~i', static function ($m) use ($mailer) {
+      $url = html_entity_decode($m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+      if (!isset(self::$email_qrs[$url])) return $m[0];
+      $png = self::ticket_png(self::$email_qrs[$url]);
+      if ($png === '') return $m[0];
+      $cid = 'ticket-' . hash('sha256', $url) . '@newportroxy.com';
+      try {
+        if ($mailer->addStringEmbeddedImage($png, $cid, 'Ticket-'.substr($cid,7,10).'.png', 'base64', 'image/png')) {
+          return $m[1] . 'cid:' . $cid . $m[3];
+        }
+      } catch (\Throwable $e) {
+        // Keep the signed URL if this mail transport cannot embed images.
+      }
+      return $m[0];
+    }, $mailer->Body);
+    if (is_string($body)) $mailer->Body = $body;
   }
 
   public static function ajax_qr(): void {

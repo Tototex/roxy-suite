@@ -63,7 +63,12 @@ namespace {
   }
   function wp_date($format, $timestamp = null, $timezone = null): string { return '2026-10-07 12:00:00'; }
   function is_email($email): bool { return filter_var($email, FILTER_VALIDATE_EMAIL) !== false; }
+  function apply_filters($hook,$value,...$args) {
+    if ($hook==='roxy_grosses_advertiser_email_headers') $value[]='X-Advertising-Identity-Fixture: 1';
+    return $value;
+  }
   function wp_mail($to, $subject, $body, $headers = [], $attachments = []): bool {
+    if (!in_array('X-Advertising-Identity-Fixture: 1',$headers,true)) throw new RuntimeException('Advertiser identity headers were not applied.');
     $attachment = $attachments[0] ?? '';
     $GLOBALS['advertiser_mail_calls'][] = ['to'=>$to,'subject'=>$subject,'body'=>$body,'headers'=>$headers,'attachment'=>$attachment];
     if (!is_file($attachment) || file_get_contents($attachment) !== 'private advertiser workbook fixture') {

@@ -56,26 +56,55 @@ final class Admin {
     public static function render_page(): void {
         if (!roxy_suite_user_can_access_admin()) return;
         $tab = isset($_GET['tab']) ? sanitize_key((string) $_GET['tab']) : 'drafts';
+        $section = sanitize_key((string) ($_GET['section'] ?? 'publishing'));
+        if (in_array($tab, ['meta','ai','video'], true)) { $section = $tab; $tab = 'settings'; }
+        if ($tab === 'google') { $section = 'google'; $tab = isset($_GET['edit']) ? 'drafts' : 'settings'; }
         echo '<div class="wrap"><h1>Social Posts</h1><nav class="nav-tab-wrapper">';
         echo '<a class="nav-tab' . ($tab === 'drafts' ? ' nav-tab-active' : '') . '" href="' . esc_url(admin_url('admin.php?page=roxy-social-posts')) . '">Drafts</a>';
+        foreach (['calendar' => 'Calendar', 'health' => 'Publishing Health'] as $key => $label) echo '<a class="nav-tab' . ($tab === $key ? ' nav-tab-active' : '') . '" href="' . esc_url(admin_url('admin.php?page=roxy-social-posts&tab=' . $key)) . '">' . esc_html($label) . '</a>';
         echo '<a class="nav-tab' . ($tab === 'hangar' ? ' nav-tab-active' : '') . '" href="' . esc_url(admin_url('admin.php?page=roxy-social-posts&tab=hangar')) . '">Hangar Assets</a>';
-        echo '<a class="nav-tab' . ($tab === 'ai' ? ' nav-tab-active' : '') . '" href="' . esc_url(admin_url('admin.php?page=roxy-social-posts&tab=ai')) . '">AI Content</a>';
-        echo '<a class="nav-tab' . ($tab === 'meta' ? ' nav-tab-active' : '') . '" href="' . esc_url(admin_url('admin.php?page=roxy-social-posts&tab=meta')) . '">Meta Connection</a>';
-        echo '<a class="nav-tab' . ($tab === 'video' ? ' nav-tab-active' : '') . '" href="' . esc_url(admin_url('admin.php?page=roxy-social-posts&tab=video')) . '">Video Tools</a></nav>';
-        if ($tab === 'meta') { self::render_meta_page(); echo '</div>'; return; }
-        if ($tab === 'video') { self::render_video_page(); echo '</div>'; return; }
-        if ($tab === 'hangar') { self::render_hangar_page(); echo '</div>'; return; }
-        if ($tab === 'ai') { self::render_ai_page(); echo '</div>'; return; }
+        echo '<a class="nav-tab' . ($tab === 'settings' ? ' nav-tab-active' : '') . '" href="' . esc_url(admin_url('admin.php?page=roxy-social-posts&tab=settings')) . '">Settings</a></nav>';
+        if ($tab === 'settings') { self::render_settings($section); echo '</div>'; return; }
+        if ($tab === 'calendar') { Insights::render_calendar(); echo '</div>'; return; }
+        if ($tab === 'health') { Insights::render_health(); echo '</div>'; return; }
+        if ($tab === 'hangar') { self::render_hangar_page(false, true); echo '</div>'; return; }
+        echo '<style>.roxy-unified-table{min-width:1260px;table-layout:fixed}.roxy-unified-table td{overflow-wrap:anywhere;vertical-align:top}.roxy-unified-table textarea{min-width:0!important}.roxy-destinations label{display:block;margin-bottom:6px}.roxy-google-version{border-top:1px solid #dcdcde;margin-top:12px;padding-top:6px}.roxy-google-version form{display:inline-block;margin:4px 4px 4px 0!important}.roxy-google-version details{margin:8px 0}.roxy-settings-nav{display:flex;gap:16px;flex-wrap:wrap;margin:20px 0}.roxy-orphan-posts{max-width:680px}</style>';
+        echo '<p><strong>Google:</strong> ' . (Google::ready() ? 'Publishing enabled' : 'Publishing paused') . ' &middot; ' . esc_html(wp_timezone_string()) . '</p>';
+        GoogleAdmin::notice();
+        $google_edit = GoogleQueue::get(absint($_GET['google_edit'] ?? $_GET['edit'] ?? 0));
+        if ($google_edit && in_array($google_edit['status'], ['draft','approved','failed'], true) && $google_edit['remote_name'] === '') GoogleAdmin::editor($google_edit);
+        self::render_drafts();
+    }
+
+    private static function render_auto_approve(): void {
         $auto_approve = (bool) get_option('roxy_social_auto_approve', false);
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="margin:16px 0 18px;padding:12px 14px;border:1px solid #c3c4c7;background:#fff;max-width:900px">';
         echo '<input type="hidden" name="action" value="roxy_social_auto_approve">' . wp_nonce_field('roxy_social_auto_approve', '_wpnonce', true, false);
         echo '<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" name="auto_approve" value="1"' . checked($auto_approve, true, false) . '> <strong>Auto-approve new showing drafts</strong></label>';
         echo '<p class="description" style="margin:6px 0 0 24px">When enabled, newly generated showing drafts are approved after their Hangar media is assigned. Manual posts and existing drafts are not changed.</p>';
         echo '<p style="margin:10px 0 0 24px"><button type="submit" class="button">Save auto-approve setting</button></p></form>';
+    }
+
+    private static function render_settings(string $section): void {
+        echo '<nav class="roxy-settings-nav" style="display:flex;gap:16px;flex-wrap:wrap;margin:20px 0" aria-label="Publisher settings">';
+        foreach (['publishing'=>'Publishing', 'meta'=>'Facebook & Instagram', 'google'=>'Google', 'hangar'=>'Hangar', 'ai'=>'AI Content', 'video'=>'Video Tools'] as $key => $label) {
+            echo '<a' . ($section === $key ? ' aria-current="page"' : '') . ' href="' . esc_url(admin_url('admin.php?page=roxy-social-posts&tab=settings&section=' . $key)) . '">' . esc_html($label) . '</a>';
+        }
+        echo '</nav>';
+        if (!current_user_can('manage_options')) { echo '<p>Connection settings require an administrator.</p>'; return; }
+        if ($section === 'meta') self::render_meta_page();
+        elseif ($section === 'google') { GoogleAdmin::notice(); echo '<h2>Google</h2><p><strong>' . (Google::ready() ? 'Publishing enabled' : 'Publishing paused') . '</strong> &middot; ' . esc_html((string) Google::option('location_label')) . '</p>'; GoogleAdmin::render_connection(); }
+        elseif ($section === 'hangar') self::render_hangar_page(true, false);
+        elseif ($section === 'ai') self::render_ai_page();
+        elseif ($section === 'video') self::render_video_page();
+        else self::render_auto_approve();
+    }
+
+    private static function render_drafts(): void {
         self::render_manual_form();
         $rows = Store::all_recent();
-        $filter = self::list_filter((string) ($_GET['status'] ?? 'draft'));
-        if ($filter !== 'all') $rows = array_values(array_filter($rows, static function ($row) use ($filter) { return (string) $row['status'] === $filter; }));
+        $filter = self::list_filter((string) ($_GET['status'] ?? 'upcoming'));
+        if ($filter !== 'all') $rows = array_values(array_filter($rows, static function ($row) use ($filter) { return Unified::matches($row, $filter); }));
         if ($filter === 'posted') $rows = array_reverse($rows);
         echo '<p>Review showing-based drafts here. Only approved posts publish when their scheduled time arrives.</p>';
         if (isset($_GET['removed_live'])) {
@@ -94,23 +123,24 @@ final class Admin {
             $saved = (string) $_GET['updated'] === '1';
             echo '<div class="notice ' . ($saved ? 'notice-success' : 'notice-error') . '"><p>' . ($saved ? 'Draft saved. Changes require approval again before publishing.' : 'The draft changed or is being published. Your changes were not saved. Reload and review the current draft.') . '</p></div>';
         }
+        if (isset($_GET['unified_approved'])) echo '<div class="notice notice-success"><p>Selected platforms approved.</p></div>';
         if (isset($_GET['status_changed']) && (string) $_GET['status_changed'] === '0') echo '<div class="notice notice-error"><p>The draft changed or is being published. Its status was not changed. Reload and review it.</p></div>';
         echo '<p><strong>After publishing:</strong> View, edit, or delete live posts in <a href="https://business.facebook.com/latest/posts/published_posts/?asset_id=297533574006330&amp;ir_qe_exposed=1&amp;business_id=624729991216395" target="_blank" rel="noopener noreferrer">Meta Business Suite</a>.</p>';
         echo '<p><strong>Show:</strong> ';
-        foreach (['draft' => 'Drafts', 'approved' => 'Approved', 'publishing' => 'Publishing', 'posted' => 'Posted', 'needs_review' => 'Needs Review', 'failed' => 'Failed', 'all' => 'All'] as $key => $label) echo '<a class="button' . ($filter === $key ? ' button-primary' : '') . '" style="margin-right:5px" href="' . esc_url(add_query_arg(['page' => 'roxy-social-posts', 'status' => $key], admin_url('admin.php'))) . '">' . esc_html($label) . '</a>';
+        foreach (['upcoming' => 'Upcoming', 'draft' => 'Drafts', 'approved' => 'Approved', 'publishing' => 'Publishing', 'posted' => 'Posted', 'needs_review' => 'Needs Review', 'failed' => 'Failed', 'all' => 'All'] as $key => $label) echo '<a class="button' . ($filter === $key ? ' button-primary' : '') . '" style="margin-right:5px" href="' . esc_url(add_query_arg(['page' => 'roxy-social-posts', 'status' => $key], admin_url('admin.php'))) . '">' . esc_html($label) . '</a>';
         echo '</p>';
         if (!$rows) {
-            echo '<div class="notice notice-info"><p>Save a Friday, Saturday, or Sunday showing to create its five-post campaign.</p></div></div>';
+            echo '<p>No posts in this view.</p>'; Unified::render_orphans($filter); echo '</div>';
             return;
         }
-        echo '<p><button type="button" class="button button-primary roxy-social-save-all">Save All</button> <span class="roxy-social-save-message" role="status" aria-live="polite"></span></p>';
-        echo '<table class="widefat striped"><thead><tr><th>Scheduled</th><th>Campaign</th><th>Post</th><th>Media</th><th>Status</th><th>Action</th></tr></thead><tbody>';
+        echo '<p><button type="button" class="button button-primary roxy-social-save-all">Save All</button> ' . ($filter === 'draft' ? '<button type="button" class="button button-primary roxy-social-approve-all">Approve All</button> ' : '') . '<span class="roxy-social-save-message" role="status" aria-live="polite"></span></p>';
+        echo '<div style="overflow-x:auto"><table class="widefat striped roxy-unified-table"><colgroup><col style="width:165px"><col style="width:140px"><col style="width:25%"><col style="width:130px"><col style="width:155px"><col style="width:160px"><col style="width:260px"></colgroup><thead><tr><th>Scheduled</th><th>Campaign</th><th>Shared Post</th><th>Media</th><th>Status</th><th>Actions</th><th>Platforms</th></tr></thead><tbody>';
         foreach ($rows as $row) {
             $status = (string) $row['status'];
             $removal_review = Publisher::requires_removal_review($row);
             $scheduled = date_create((string) $row['scheduled_for'], wp_timezone());
             $local_value = $scheduled ? $scheduled->format('Y-m-d\\TH:i') : (string) $row['scheduled_for'];
-            echo '<tr><td><input form="roxy-social-draft-' . (int) $row['id'] . '" type="datetime-local" name="scheduled_for" value="' . esc_attr($local_value) . '" style="width:155px"></td>';
+            echo '<tr id="roxy-post-' . (int) $row['id'] . '" data-bulk-approve="' . ($status === 'draft' && Unified::editable($row) ? '1' : '0') . '"><td><input form="roxy-social-draft-' . (int) $row['id'] . '" type="datetime-local" name="scheduled_for" value="' . esc_attr($local_value) . '" style="width:155px"></td>';
             echo '<td>' . esc_html(ucwords(str_replace('-', ' ', (string) $row['campaign_key']))) . '</td>';
             echo '<td><textarea form="roxy-social-draft-' . (int) $row['id'] . '" name="post_text" rows="5" style="width:100%;min-width:320px">' . esc_textarea($row['post_text']) . '</textarea></td>';
             $media_label = $row['media_type'] === 'video' ? 'Video' : 'Poster';
@@ -137,21 +167,24 @@ final class Admin {
                 $story_expected = is_array($story_data) ? (int) ($story_data['expected'] ?? 0) : 0;
                 $facebook_story_state = $story_expected > 0 && $story_count >= $story_expected ? 'Posted (' . $story_count . ' segments)' : (($story_count > 0) ? 'Partial (' . $story_count . '/' . max(1, $story_expected) . ')' : (empty($row['publish_facebook_story']) ? 'Not selected' : (($status === 'publishing') ? 'Publishing' : (($status === 'approved') ? 'Scheduled' : (($status === 'failed' || $status === 'needs_review') && !empty($row['last_error']) ? 'Review' : 'Not posted')))));
             } else $facebook_story_state = '';
-            $instagram_state = !empty($row['instagram_media_id']) ? 'Posted' : (($status === 'publishing') ? 'Publishing' : (($status === 'approved') ? 'Scheduled' : (($status === 'failed' && stripos((string) $row['last_error'], 'Instagram video is still processing') !== false) ? 'Processing' : (($status === 'failed' && strpos((string) $row['last_error'], 'Instagram:') !== false) ? 'Failed' : 'Not posted'))));
+            $instagram_state = !empty($row['instagram_media_id']) ? 'Posted' : (($status === 'publishing') ? 'Publishing' : (($status === 'approved') ? 'Scheduled' : (($status === 'failed' && Publisher::instagram_is_processing((string) $row['last_error'])) ? 'Processing' : (($status === 'failed' && strpos((string) $row['last_error'], 'Instagram:') !== false) ? 'Failed' : 'Not posted'))));
             if ($removal_review) { $facebook_state = 'Review'; if ($facebook_story_state !== '') $facebook_story_state = 'Review'; $instagram_state = 'Review'; }
-            echo '</td><td><strong>' . esc_html($removal_review ? 'Needs Review' : ucwords(str_replace('_', ' ', $status))) . '</strong><br><span class="description">Facebook: ' . esc_html($facebook_state) . ($facebook_story_state !== '' ? '<br>Facebook Story: ' . esc_html($facebook_story_state) : '') . '<br>Instagram: ' . esc_html($instagram_state) . '</span></td><td><form id="roxy-social-draft-' . (int) $row['id'] . '" method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="roxy_social_update_draft"><input type="hidden" name="return_status" value="' . esc_attr($filter) . '"><input type="hidden" name="id" value="' . (int) $row['id'] . '"><input type="hidden" name="media_url" value="' . esc_attr((string) $row['media_url']) . '"><input type="hidden" name="media_urls" value="' . esc_attr((string) ($row['media_urls'] ?? '[]')) . '"><input type="hidden" name="media_type" value="' . esc_attr((string) $row['media_type']) . '"><input type="hidden" name="media_changed" value="0"><input type="hidden" name="draft_revision" value="' . esc_attr(Store::draft_revision($row)) . '">' . wp_nonce_field('roxy_social_update_draft_' . (int) $row['id'], '_wpnonce', true, false) . '<button class="button" type="submit" hidden style="display:none!important"' . ((!in_array($status, ['draft', 'approved', 'needs_review', 'failed'], true) || $removal_review || !empty($row['facebook_post_id']) || !empty($row['instagram_media_id']) || !empty($row['instagram_container_id'])) ? ' disabled' : '') . '>Save</button></form>';
-            if ($row['media_type'] === 'video' && (string) ($row['platform'] ?? 'both') !== 'instagram') echo '<p><label><input form="roxy-social-draft-' . (int) $row['id'] . '" type="checkbox" name="publish_facebook_story" value="1"' . checked(!empty($row['publish_facebook_story']), true, false) . ((!in_array($status, ['draft', 'approved', 'needs_review', 'failed'], true) || $removal_review || !empty($row['facebook_post_id']) || !empty($row['instagram_media_id']) || !empty($row['instagram_container_id'])) ? ' disabled' : '') . '> Also publish as a Facebook Story</label></p><p class="description">Off by default. This is separate from the normal Facebook post.</p>';
+            if (!in_array($row['platform'] ?? 'both', ['facebook','both'], true)) $facebook_state = 'Not selected';
+            if (!in_array($row['platform'] ?? 'both', ['instagram','both'], true)) $instagram_state = 'Not selected';
+            echo '</td><td><strong>' . esc_html($removal_review ? 'Needs Review' : ucwords(str_replace('_', ' ', $status))) . '</strong><br><span class="description">Facebook: ' . esc_html($facebook_state) . ($facebook_story_state !== '' ? '<br>Facebook Story: ' . esc_html($facebook_story_state) : '') . '<br>Instagram: ' . esc_html($instagram_state) . '</span>'; Unified::render_status($row); echo '</td><td><form id="roxy-social-draft-' . (int) $row['id'] . '" method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><input type="hidden" name="action" value="roxy_social_update_draft"><input type="hidden" name="return_status" value="' . esc_attr($filter) . '"><input type="hidden" name="id" value="' . (int) $row['id'] . '"><input type="hidden" name="media_url" value="' . esc_attr((string) $row['media_url']) . '"><input type="hidden" name="media_urls" value="' . esc_attr((string) ($row['media_urls'] ?? '[]')) . '"><input type="hidden" name="media_type" value="' . esc_attr((string) $row['media_type']) . '"><input type="hidden" name="media_changed" value="0"><input type="hidden" name="draft_revision" value="' . esc_attr(Store::draft_revision($row)) . '">' . wp_nonce_field('roxy_social_update_draft_' . (int) $row['id'], '_wpnonce', true, false) . '<button class="button" type="submit" hidden style="display:none!important"' . ((!in_array($status, ['draft', 'approved', 'needs_review', 'failed'], true) || $removal_review || !empty($row['facebook_post_id']) || !empty($row['instagram_media_id']) || !empty($row['instagram_container_id'])) ? ' disabled' : '') . '>Save</button></form>';
+            Unified::render_actions($row);
+            if ($row['media_type'] === 'video' && (string) ($row['platform'] ?? 'both') !== 'instagram') echo '<p><label><input form="roxy-social-draft-' . (int) $row['id'] . '" type="checkbox" name="publish_facebook_story" value="1"' . checked(!empty($row['publish_facebook_story']), true, false) . ((!in_array($status, ['draft', 'approved', 'needs_review', 'failed'], true) || $removal_review || !empty($row['facebook_post_id']) || !empty($row['instagram_media_id']) || !empty($row['instagram_container_id'])) ? ' disabled' : '') . '> Also publish as a separate Facebook Story video</label></p><p class="description">Direct video Story publishing is separate from the regular Facebook video post.</p>';
             $has_story_ids = is_array($story_data) && (!empty($story_data['ids']) || !empty($story_data['pending_id']));
             $has_published_ids = !empty($row['facebook_post_id']) || !empty($row['instagram_media_id']) || $has_story_ids;
             if ($status === 'needs_review' && ($row['ai_status'] ?? '') === 'pending' && !$has_published_ids && empty($row['instagram_container_id'])) {
                 $retry_url = wp_nonce_url(add_query_arg(['action' => 'roxy_social_retry_ai', 'id' => (int) $row['id'], 'draft_revision' => Store::draft_revision($row)], admin_url('admin-post.php')), 'roxy_social_retry_ai_' . (int) $row['id']);
                 echo '<a class="button" href="' . esc_url($retry_url) . '">Retry AI</a> ';
             }
-            if (in_array($status, ['draft', 'needs_review', 'failed'], true) && !$removal_review && !($status === 'failed' && $has_published_ids)) self::action_link((int) $row['id'], 'approved', $status === 'needs_review' ? 'Approve after remote review' : 'Approve', $status === 'needs_review', Store::draft_revision($row));
-            if ($status === 'approved' && !$removal_review) self::action_link((int) $row['id'], 'draft', 'Un-approve', false, Store::draft_revision($row));
+            if (!Unified::editable($row) && in_array($status, ['draft', 'needs_review', 'failed'], true) && !$removal_review && !($status === 'failed' && $has_published_ids)) self::action_link((int) $row['id'], 'approved', $status === 'needs_review' ? 'Approve after remote review' : 'Approve', $status === 'needs_review', Store::draft_revision($row));
+            if ($status === 'approved' && !$removal_review && !Unified::editable($row)) self::action_link((int) $row['id'], 'draft', 'Un-approve Meta', false, Store::draft_revision($row));
             if ($status === 'approved' && !$removal_review) {
                 $publish_url = wp_nonce_url(admin_url('admin-post.php?action=roxy_social_publish_now&id=' . (int) $row['id']), 'roxy_social_publish_now_' . (int) $row['id']);
-                echo ' <a class="button button-primary" href="' . esc_url($publish_url) . '" onclick="return confirm(\'Post this approved draft now to its selected social accounts?\')">Post now</a>';
+                echo ' <a class="button button-primary" href="' . esc_url($publish_url) . '" onclick="return confirm(\'Post to the selected Facebook / Instagram accounts now? Google keeps its own schedule.\')">Post to Meta now</a>';
             }
             if ($status === 'failed' && !$removal_review && $has_published_ids && (empty($row['facebook_post_id']) || empty($row['instagram_media_id']))) {
                 $publish_url = wp_nonce_url(admin_url('admin-post.php?action=roxy_social_publish_now&id=' . (int) $row['id']), 'roxy_social_publish_now_' . (int) $row['id']);
@@ -195,9 +228,9 @@ final class Admin {
             if (!empty($row['last_error'])) echo '<p class="description" style="color:#b32d2e">' . esc_html($row['last_error']) . '</p>';
             $schedule_warning = Campaigns::caption_schedule_warning($row);
             if ($schedule_warning !== '') echo '<p class="description" style="color:#996800"><strong>Schedule check:</strong> ' . esc_html($schedule_warning) . '</p>';
-            echo '</td></tr>';
+            echo '</td><td>'; Unified::render_destinations($row); echo '</td></tr>';
         }
-        echo '</tbody></table><p><button type="button" class="button button-primary roxy-social-save-all">Save All</button> <span class="roxy-social-save-message" role="status" aria-live="polite"></span></p></div>';
+        echo '</tbody></table></div><p><button type="button" class="button button-primary roxy-social-save-all">Save All</button> <span class="roxy-social-save-message" role="status" aria-live="polite"></span></p>'; Unified::render_orphans($filter); echo '</div>';
         echo '<script src="' . esc_url(content_url('plugins/roxy-suite/includes/modules/social-publisher/assets/draft-bulk-editor.js?ver=' . filemtime(dirname(__DIR__) . '/assets/draft-bulk-editor.js'))) . '"></script>';
         $picker_version=(string) filemtime(dirname(__DIR__) . '/assets/draft-media-picker.js');
         echo '<script>window.roxySocialPicker=' . wp_json_encode(['ajaxurl' => admin_url('admin-ajax.php'), 'searchNonce' => wp_create_nonce('roxy_social_hangar_search'), 'assignNonce' => wp_create_nonce('roxy_social_hangar_assign')], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';</script><script src="' . esc_url(content_url('plugins/roxy-suite/includes/modules/social-publisher/assets/draft-media-picker.js?ver=' . $picker_version)) . '"></script>';
@@ -213,6 +246,7 @@ final class Admin {
     }
 
     public static function update_draft(): void {
+        if (!empty($_POST['unified'])) { Unified::handle(); return; }
         if (!roxy_suite_user_can_access_admin()) wp_die('Insufficient permissions.');
         $id = isset($_POST['id']) ? (int) $_POST['id'] : 0;
         check_admin_referer('roxy_social_update_draft_' . $id);
@@ -238,7 +272,7 @@ final class Admin {
 
     private static function list_filter(string $filter): string {
         $filter = sanitize_key($filter);
-        return in_array($filter, ['draft', 'approved', 'publishing', 'posted', 'needs_review', 'failed', 'all'], true) ? $filter : 'draft';
+        return in_array($filter, ['upcoming', 'draft', 'approved', 'publishing', 'posted', 'needs_review', 'failed', 'all'], true) ? $filter : 'draft';
     }
 
     public static function retry_ai(): void {
@@ -276,9 +310,14 @@ final class Admin {
         $media_urls = Store::sanitize_media_urls((array) json_decode(wp_unslash((string) ($_POST['media_urls'] ?? '[]')), true));
         $media_url = $media_urls[0] ?? esc_url_raw((string) ($_POST['media_url'] ?? ''));
         $media_type = count($media_urls) > 1 ? 'image' : self::media_type_from_url($media_url);
-        if ($text === '' || !$scheduled) wp_safe_redirect(self::drafts_url(['manual_error' => 'missing']));
+        $platform = isset($_POST['destinations_present']) ? Unified::platform(isset($_POST['send_facebook']), isset($_POST['send_instagram'])) : sanitize_key((string) ($_POST['platform'] ?? 'both'));
+        if ($text === '' || !$scheduled || ($platform === 'none' && empty($_POST['send_google']))) wp_safe_redirect(self::drafts_url(['manual_error' => 'missing']));
         else {
-            $created = Store::create_manual(['post_text' => $text, 'scheduled_for' => $scheduled->format('Y-m-d H:i:s'), 'platform' => sanitize_key((string) ($_POST['platform'] ?? 'both')), 'media_url' => $media_url, 'media_urls' => $media_urls, 'media_type' => $media_type, 'publish_facebook_story' => isset($_POST['publish_facebook_story'])]);
+            $created = Store::create_manual(['post_text' => $text, 'scheduled_for' => $scheduled->format('Y-m-d H:i:s'), 'platform' => $platform, 'media_url' => $media_url, 'media_urls' => $media_urls, 'media_type' => $media_type, 'publish_facebook_story' => isset($_POST['publish_facebook_story'])]);
+            if ($created && isset($_POST['destinations_present']) && empty($_POST['send_google'])) {
+                $google = Unified::google_for($created);
+                if ($google) GoogleQueue::action((int) $google['id'], (int) $google['revision'], 'cancel');
+            }
             wp_safe_redirect(self::drafts_url($created > 0 ? ['manual_created' => '1'] : ['manual_error' => 'media']));
         }
         exit;
@@ -291,9 +330,9 @@ final class Admin {
         echo '<details style="margin:16px 0 22px;max-width:900px"><summary class="button button-primary">Create Manual Post</summary><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="margin-top:14px;padding:14px;border:1px solid #c3c4c7;background:#fff">';
         echo '<input type="hidden" name="action" value="roxy_social_create_manual">' . wp_nonce_field('roxy_social_create_manual', '_wpnonce', true, false);
         echo '<p><label><strong>Post text</strong><br><textarea name="post_text" rows="5" style="width:100%;max-width:760px" required placeholder="Write the post caption..."></textarea></label></p>';
-        echo '<p><label><strong>Scheduled for</strong><br><input type="datetime-local" name="scheduled_for" value="' . esc_attr($default_time) . '" required></label> <label style="margin-left:18px"><strong>Send to</strong><br><select name="platform"><option value="both">Facebook and Instagram</option><option value="facebook">Facebook only</option><option value="instagram">Instagram only</option></select></label></p>';
+        echo '<p><label><strong>Scheduled for</strong><br><input type="datetime-local" name="scheduled_for" value="' . esc_attr($default_time) . '" required></label></p><input type="hidden" name="destinations_present" value="1"><fieldset><legend><strong>Platforms</strong></legend><label><input type="checkbox" name="send_facebook" value="1" checked> Facebook</label> <label><input type="checkbox" name="send_instagram" value="1" checked> Instagram</label> <label><input type="checkbox" name="send_google" value="1" checked> Google</label></fieldset>';
         echo '<p><label><strong>Media URL</strong><br><input id="roxy-manual-media-url" type="url" name="media_url" style="width:100%;max-width:760px" placeholder="Optional for Facebook-only text posts or video"></label></p><input type="hidden" id="roxy-manual-media-urls" name="media_urls" value="[]"><p><strong>Images</strong><br><span id="roxy-manual-media-list" class="description">No images selected.</span><br><button type="button" class="button" id="roxy-manual-media-button">Choose images from Media Library</button></p>';
-        echo '<p><label><input type="checkbox" name="publish_facebook_story" value="1"> Also publish video as a Facebook Story</label><br><span class="description">Optional. Normal Facebook posts do not automatically become Stories.</span></p><p class="description">Choose up to 10 images. Multiple images publish as an album on Facebook and a carousel on Instagram. Manual posts use the same approval and scheduling process as showing posts. Instagram posts require media.</p><p><button type="submit" class="button button-primary">Save Manual Draft</button></p></form></details>';
+        echo '<p><label><input type="checkbox" name="publish_facebook_story" value="1" checked> Also publish video as a separate Facebook Story</label><br><span class="description">Enabled by default for video. This publishes a separate video Story alongside the regular Facebook post.</span></p><p class="description">Choose up to 10 images. Multiple images publish as an album on Facebook and a carousel on Instagram. Manual posts use the same approval and scheduling process as showing posts. Instagram posts require media.</p><p><button type="submit" class="button button-primary">Save Manual Draft</button></p></form></details>';
         echo '<script>(function(){var b=document.getElementById("roxy-manual-media-button"),v=document.getElementById("roxy-manual-media-urls"),u=document.getElementById("roxy-manual-media-url"),list=document.getElementById("roxy-manual-media-list"),tries=0;function bind(){if(!b||!v||!u)return;if(!window.wp||!wp.media){if(tries++<100)window.setTimeout(bind,100);return;}function show(items){var images=items.filter(function(a){return /\\.(jpe?g|png|webp)(?:[?#]|$)/i.test(a.url||"")}),limited=images.slice(0,10);v.value=JSON.stringify(limited.map(function(a){return a.url||""}));if(limited.length){u.value=limited[0].url||"";list.textContent=limited.length+" image(s) selected"+(images.length>10?" (only the first 10 will be used)":"")+": "+limited.map(function(a){return a.filename||a.url.split("/").pop()}).join(", ");}else list.textContent="No images selected. Use Media URL for video.";}u.addEventListener("input",function(){if(v.value!=="[]"){v.value="[]";list.textContent="No library images selected. Media URL will be used.";}});b.onclick=function(){var frame=wp.media({title:"Choose post images",button:{text:"Use selected images"},multiple:true,library:{type:"image"}});frame.on("select",function(){show(frame.state().get("selection").toJSON());});frame.open();};}bind();})();</script>';
     }
 
@@ -315,8 +354,8 @@ final class Admin {
         if (!roxy_suite_user_can_access_admin()) wp_die('Insufficient permissions.');
         $id = isset($_GET['id']) ? (int) $_GET['id'] : 0;
         check_admin_referer('roxy_social_delete_draft_' . $id);
-        $temporary_id = $id > 0 ? Store::delete_unposted($id) : null;
-        if ($temporary_id) wp_delete_attachment($temporary_id, true);
+        try { if ($id > 0) Unified::delete_local($id); }
+        catch (\Throwable $error) { wp_die(esc_html($error->getMessage())); }
         wp_safe_redirect(self::drafts_url(['deleted_draft' => '1']));
         exit;
     }
@@ -358,7 +397,8 @@ final class Admin {
         exit;
     }
 
-    private static function render_hangar_page(): void {
+    private static function render_hangar_page(bool $connection = true, bool $assets = true): void {
+        if ($connection) {
         echo '<h2>Hangar Connection</h2><p>Connect your Hangar account to search approved campaign assets. Credentials are encrypted before storage.</p>';
         if ((string)get_option('roxy_social_hangar_pass','')!=='' && !Hangar::has_credentials()) echo '<div class="notice notice-error"><p>The saved Hangar credentials could not be read. Re-enter the connection details. The saved password has not been erased.</p></div>';
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="max-width:560px">';
@@ -367,6 +407,8 @@ final class Admin {
         echo '<table class="form-table"><tr><th><label for="roxy-hangar-user">Username</label></th><td><input class="regular-text" id="roxy-hangar-user" name="hangar_user" type="text" value="' . esc_attr((string) get_option('roxy_social_hangar_user', '')) . '"></td></tr>';
         echo '<tr><th><label for="roxy-hangar-pass">Password</label></th><td><input class="regular-text" id="roxy-hangar-pass" name="hangar_pass" type="password" value="" autocomplete="new-password"><p class="description">Leave blank to keep the saved password.</p></td></tr></table>';
         submit_button('Save Hangar Connection'); echo '</form>';
+        }
+        if (!$assets) return;
         $drafts = Store::all_recent();
         echo '<hr><h2>Search Assets</h2><p><label for="roxy-hangar-target"><strong>Assign to draft</strong></label> <select id="roxy-hangar-target"><option value="0">Choose a draft</option>';
         foreach ($drafts as $draft) { $scheduled = date_create((string) $draft['scheduled_for'], wp_timezone()); $label = ($scheduled ? wp_date('M j', $scheduled->getTimestamp(), wp_timezone()) : (string) $draft['scheduled_for']) . ' — ' . $draft['campaign_key']; if (!empty($draft['hangar_asset_id'])) $label .= ' [Hangar assigned]'; echo '<option value="' . (int) $draft['id'] . '" data-revision="' . esc_attr(Store::draft_revision($draft)) . '">' . esc_html($label) . '</option>'; }
@@ -491,7 +533,7 @@ final class Admin {
         if (!roxy_suite_user_can_access_admin()) wp_die('Insufficient permissions.');
         check_admin_referer('roxy_social_auto_approve');
         update_option('roxy_social_auto_approve', !empty($_POST['auto_approve']), false);
-        wp_safe_redirect(self::drafts_url(['auto_approve_saved' => '1']));
+        wp_safe_redirect(admin_url('admin.php?page=roxy-social-posts&tab=settings&section=publishing&auto_approve_saved=1'));
         exit;
     }
 

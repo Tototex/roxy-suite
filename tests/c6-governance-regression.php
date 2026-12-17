@@ -98,6 +98,7 @@ $legacy_modules = [
     'arcade', 'sub_check', 'will_call', 'show_tickets', 'requested_showings',
     'event_booking', 'grosses', 'inventory', 'social_publisher',
 ];
+$complete_flags = array_merge(array_fill_keys($legacy_modules, true), ['advertising'=>false]);
 
 // A truly absent option migrates to the prior all-enabled baseline exactly once.
 c6_reset_module_cache();
@@ -112,6 +113,7 @@ foreach ($legacy_modules as $module) {
     c6_check(\RoxySuite\Governance::module_enabled($module), "legacy module {$module} should preserve enabled baseline");
 }
 c6_check(!\RoxySuite\Governance::module_enabled('future_module'), 'unknown/future module should remain disabled');
+c6_check(!\RoxySuite\Governance::module_enabled('advertising'), 'new Advertising module must require explicit activation');
 c6_check(count($GLOBALS['c6_option_writes']) === 1, 'reads after migration should not rewrite the option');
 
 // Existing explicit booleans win; absent legacy keys retain their prior default.
@@ -134,7 +136,7 @@ c6_check(!array_key_exists('future_module', $GLOBALS['c6_fake_options']['roxy_su
 // Complete settings require no ordinary-init write or lock acquisition.
 c6_reset_module_cache();
 $GLOBALS['c6_option_writes'] = [];
-$GLOBALS['c6_fake_options']['roxy_suite_modules'] = array_fill_keys($legacy_modules, true);
+$GLOBALS['c6_fake_options']['roxy_suite_modules'] = $complete_flags;
 c6_reset_fake_database();
 c6_check(\RoxySuite\Governance::module_settings_are_valid(), 'complete option should be valid');
 c6_check($GLOBALS['c6_option_writes'] === [], 'complete option must not be written on ordinary reads');
@@ -143,7 +145,7 @@ c6_check($GLOBALS['c6_fake_wpdb']->lock_attempts === 0, 'complete option must no
 // Toggle re-reads inside the lock, preserving a concurrent change to another flag.
 c6_reset_module_cache();
 $GLOBALS['c6_option_writes'] = [];
-$GLOBALS['c6_fake_options']['roxy_suite_modules'] = array_fill_keys($legacy_modules, true);
+$GLOBALS['c6_fake_options']['roxy_suite_modules'] = $complete_flags;
 c6_check(\RoxySuite\Governance::module_enabled('arcade'), 'initial state should cache enabled module');
 $GLOBALS['c6_fake_options']['roxy_suite_modules']['grosses'] = false; // another request's committed update
 c6_reset_fake_database();
@@ -164,7 +166,7 @@ c6_check(count($GLOBALS['c6_option_writes']) === 1 && $GLOBALS['c6_option_writes
 
 c6_reset_module_cache();
 $GLOBALS['c6_option_writes'] = [];
-$GLOBALS['c6_fake_options'] = ['roxy_suite_modules' => array_fill_keys($legacy_modules, true)];
+$GLOBALS['c6_fake_options'] = ['roxy_suite_modules' => $complete_flags];
 c6_reset_fake_database();
 $GLOBALS['c6_noop_writes'] = true;
 c6_check(!\RoxySuite\Governance::set_module_enabled('arcade', false), 'failed toggle readback must return failure');
@@ -174,7 +176,7 @@ c6_check($GLOBALS['c6_fake_options']['roxy_suite_modules']['arcade'] === true, '
 c6_reset_module_cache();
 $GLOBALS['c6_option_writes'] = [];
 $GLOBALS['c6_noop_writes'] = false;
-$GLOBALS['c6_fake_options'] = ['roxy_suite_modules' => array_fill_keys($legacy_modules, true)];
+$GLOBALS['c6_fake_options'] = ['roxy_suite_modules' => $complete_flags];
 c6_reset_fake_database();
 $GLOBALS['c6_fake_wpdb']->lock_busy = true;
 c6_check(!\RoxySuite\Governance::set_module_enabled('arcade', false), 'contended lock must reject toggle');
@@ -212,6 +214,7 @@ c6_check(!$editor->has_cap('roxy_suite_access') && $editor->add_calls === 0, 'no
 // Guard the bootstrap lifecycle: grants are retained on activation, not init.
 $root_source = file_get_contents(dirname(__DIR__) . '/roxy-suite.php');
 c6_check(is_string($root_source), 'plugin bootstrap source should be readable');
+$root_source = str_replace("\r\n", "\n", $root_source);
 c6_check(!preg_match("/add_action\\s*\\(\\s*['\"]init['\"]\\s*,\\s*['\"]roxy_suite_grant_capabilities['\"]/", $root_source), 'role grant must not run on init');
 c6_check(strpos($root_source, "register_activation_hook(__FILE__, function () {\n    roxy_suite_grant_capabilities();") !== false, 'existing grant must remain in activation hook');
 c6_check(strpos($root_source, "wp_unschedule_hook('roxy_social_cleanup_page');") !== false, 'deactivation clears paged Social cleanup events with any cursor arguments');

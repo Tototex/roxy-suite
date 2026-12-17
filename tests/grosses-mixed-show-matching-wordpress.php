@@ -30,8 +30,21 @@ $eval = 'namespace ' . $namespace . ';
     }
   }
   final class RefundSnapshot {
+    public static array $remaining_quantities = [];
+    public static array $issues = [];
     public static function load(...$args): self { return new self(); }
-    public function reconcile_sale_day(string $date, array $orders): array { return ["orders" => $orders, "adjustments" => [], "issues" => []]; }
+    public function reconcile_sale_day(string $date, array $orders): array {
+      foreach ($orders as &$order) {
+        if (!is_array($order["line_items"] ?? null)) continue;
+        foreach ($order["line_items"] as &$line) {
+          $order_id = (string) ($order["id"] ?? ""); $uid = (string) ($line["uid"] ?? "");
+          if (isset(self::$remaining_quantities[$order_id][$uid])) $line["quantity"] = (string) self::$remaining_quantities[$order_id][$uid];
+        }
+        unset($line);
+      }
+      unset($order);
+      return ["orders" => $orders, "adjustments" => [], "issues" => self::$issues];
+    }
   }
 ';
 eval($eval);
@@ -101,6 +114,34 @@ try {
 
   $live = $reporter::build_live_reports($date, true);
   $check(count($live) === 1 && (float) $live[0]['concessions_total'] === 25.14, 'the same sale is allocated to its matching live show');
+
+  $ticket_show_id = $post_ids[2];
+  update_post_meta($ticket_show_id, '_roxy_live_label_1', 'General Admission');
+  $ticket_order_id = 'private-live-ticket-return-' . $token;
+  $square::$orders[$date][] = [
+    'id' => $ticket_order_id, 'closed_at' => $date . 'T20:00:00-08:00',
+    'line_items' => [[
+      'uid' => 'private-live-ticket-line-' . $token, 'item_type' => 'ITEM', 'name' => 'Tickets',
+      'variation_name' => 'General Admission', 'quantity' => '4', 'total_money' => ['amount' => 10000, 'currency' => 'USD'],
+    ]],
+  ];
+  $refund_snapshot::$remaining_quantities[$ticket_order_id]['private-live-ticket-line-' . $token] = 3;
+  $refunded_live = $reporter::build_live_reports($date, true, false, new $refund_snapshot());
+  $ticket_row = array_values(array_filter($refunded_live, static fn(array $row): bool => (int) ($row['showing_id'] ?? 0) === $ticket_show_id))[0] ?? [];
+  $check((int) ($ticket_row['door_qty'] ?? 0) === 3 && (int) ($ticket_row['total_tickets'] ?? 0) === 3
+      && (float) ($ticket_row['gross_total'] ?? 0) === 75.0,
+    'a verified Square live-ticket return reduces door count and prorates actual line revenue');
+  $refund_snapshot::$issues = [['reason' => 'unverified_fixture_return']];
+  $unverified_return_failed = false;
+  try { $reporter::build_live_reports($date, true, false, new $refund_snapshot()); }
+  catch (Throwable $error) { $unverified_return_failed = strpos($error->getMessage(), 'return could not be verified') !== false; }
+  $check($unverified_return_failed, 'an unverified Square live-ticket return fails closed instead of overstating performer gross');
+  $refund_snapshot::$issues = [];
+  $net_method = new ReflectionMethod($reporter, 'net_showing_ticket_revenue');
+  if (PHP_VERSION_ID < 80100) $net_method->setAccessible(true);
+  $check($net_method->invoke(null, ['gross_revenue' => 1475, 'refunded_revenue' => 60]) === 1415.0
+      && $net_method->invoke(null, ['gross_revenue' => 1475, 'refunded_revenue' => 60, 'net_revenue' => 1415]) === 1415.0,
+    'WooCommerce live-show revenue uses net ticket sales after itemized refunds');
 
   $single_date = '2039-01-16';
   $square::$orders[$single_date] = [[

@@ -26,15 +26,18 @@ require_once ROXY_EB_PLUGIN_DIR . 'includes/settings.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/repository.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/availability.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/woo.php';
+require_once ROXY_EB_PLUGIN_DIR . 'includes/booking-balances.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/shortcode.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/my-account.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/admin-pages.php';
+require_once ROXY_EB_PLUGIN_DIR . 'includes/class-roxy-eb-rental-invoices.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/emails.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/sling.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/pizza-reminders.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/monitoring.php';
 
 add_action(ROXY_EB_SLING_PRUNE_HOOK, 'roxy_eb_repo_prune_old_sling_logs');
+add_action('admin_post_roxy_eb_record_rental_invoice', ['Roxy_EB_Rental_Invoices', 'handle']);
 
 add_action('plugins_loaded', function () {
     $dbv = get_option('roxy_eb_db_version');

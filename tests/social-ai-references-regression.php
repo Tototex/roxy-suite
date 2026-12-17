@@ -20,3 +20,8 @@ check(str_contains($method->invoke(null,['showing_ids'=>'1'],'Streetfighter'),'T
 $fixture_posts[1]->post_excerpt=str_repeat('A manager supplied a different confirmed synopsis. ',3);
 check(str_contains($method->invoke(null,['showing_ids'=>'1'],'Streetfighter'),'different confirmed synopsis'));
 echo "8 film-reference editing checks passed\n";
+$caption_title = new ReflectionMethod(RoxySocial\AI::class, 'caption_title');
+check($caption_title->invoke(null, 'Hunger Games, The: Sunrise on the Reaping') === 'The Hunger Games: Sunrise on the Reaping');
+check($caption_title->invoke(null, 'Birds, The') === 'The Birds');
+check($caption_title->invoke(null, 'Cat In The Hat') === 'Cat In The Hat');
+echo "3 inventory-title caption checks passed\n";

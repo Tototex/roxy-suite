@@ -1,0 +1,11 @@
+# Local advertising prospects and unsent introductions — November 6, 2026
+
+Imported the reviewed public-email research into live Advertising records: 34 new prospects, five existing prospects enriched without renaming or replacing staff-entered values, and 17 individually tailored high-priority introductory drafts. Duplicate matching uses a stable source identifier, normalized business name, known existing aliases and primary/CC email. Ambiguous or non-prospect matches stop the import. A second applied run created zero prospects or drafts and preserved all 17 drafts.
+
+Four partnership/referral contacts and 29 incomplete, conflicting or excluded listings remain in the research workbook rather than the advertising prospect roster. Existing advertiser stages, reporting enrollment, account links, CC recipients and all Advertising settings were verified unchanged. Alternate researched addresses appear only in private Notes, not in CC. No campaigns, invoices, accounts or outreach deliveries were created by import.
+
+Added private saved-draft storage and Outreach review/edit controls. Draft saving is independent of the outreach sending switch. Existing staff authorization, nonce protection, sender configuration and durable send claims remain in place. Saving an identical draft preserves its request identifier; changed drafts receive a new identifier and stale saves are rejected. Successfully sent matching drafts are archived without replacing concurrent edits.
+
+Verification on deployed code: syntax checks; 13 draft integration checks (zero mail attempts); 51 advertising workflow checks (one fixture email intercepted); 16 advertising email-identity checks (zero deliveries). The real admin renderer listed 17 Review draft links after import. Public homepage returned HTTP 200. Changed runtime files have identical local/live SHA-256 hashes. No real emails were sent by this work.
+
+Data, before/after advertiser snapshots, import receipts and code rollback are private, outside the web root; an additional backup and the readable draft collection are in the owner's Google Drive advertising outputs folder. Business contacts, message bodies and private snapshots are not committed to Git. The import helper is deliberately maintained with the private data bundle, not in public application routes.

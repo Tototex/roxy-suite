@@ -718,7 +718,8 @@ final class Store {
         if ($url === '') return false;
         return self::save_draft_snapshot($expected, [
             'media_type' => sanitize_key($media_type),
-            'publish_facebook_story' => $media_type === 'video' && !empty($expected['publish_facebook_story']) ? 1 : 0,
+            'publish_facebook_story' => $media_type === 'video'
+                && ((string) ($expected['media_type'] ?? 'image') !== 'video' || !empty($expected['publish_facebook_story'])) ? 1 : 0,
             'media_url' => esc_url_raw($url),
             'media_urls' => $media_type === 'image' ? wp_json_encode([$url]) : null,
             'hangar_asset_id' => $asset_id > 0 ? $asset_id : null,
@@ -824,6 +825,7 @@ final class Store {
             'scheduled_for' => (string) $data['scheduled_for'],
             'post_text' => (string) $data['post_text'],
             'media_type' => (string) ($data['media_type'] ?? 'image'),
+            'publish_facebook_story' => (string) ($data['media_type'] ?? 'image') === 'video' ? 1 : 0,
             'media_url' => (string) ($data['media_url'] ?? ''),
             'trailer_url' => (string) ($data['trailer_url'] ?? ''),
             'updated_at' => $now,
@@ -841,8 +843,10 @@ final class Store {
         $values['status'] = 'draft';
         $values['created_at'] = $now;
         try {
-            return $wpdb->insert(self::table_name(), $values) === 1 ? (int) $wpdb->insert_id : 0;
+            $id = $wpdb->insert(self::table_name(), $values) === 1 ? (int) $wpdb->insert_id : 0;
         } finally { self::release_publish_lock($media_claim); }
+        if ($id > 0) self::notify_draft_saved($id);
+        return $id;
     }
 
     public static function create_manual(array $data): int {
@@ -854,14 +858,14 @@ final class Store {
             'campaign_key' => 'manual',
             'post_key' => 'manual-' . wp_generate_uuid4(),
             'showing_ids' => '',
-            'platform' => in_array($data['platform'], ['both', 'facebook', 'instagram'], true) ? $data['platform'] : 'both',
+            'platform' => in_array($data['platform'], ['both', 'facebook', 'instagram', 'none'], true) ? $data['platform'] : 'both',
             'scheduled_for' => $data['scheduled_for'],
             'status' => 'draft',
             'post_text' => $data['post_text'],
             'media_type' => $data['media_type'],
             'media_url' => $media_url,
             'media_urls' => $media_urls ? wp_json_encode($media_urls) : null,
-            'publish_facebook_story' => ($data['media_type'] ?? '') === 'video' && !empty($data['publish_facebook_story']) && in_array($data['platform'] ?? '', ['both', 'facebook'], true) ? 1 : 0,
+            'publish_facebook_story' => ($data['media_type'] ?? '') === 'video' && (!array_key_exists('publish_facebook_story', $data) || !empty($data['publish_facebook_story'])) && in_array($data['platform'] ?? '', ['both', 'facebook'], true) ? 1 : 0,
             'trailer_url' => '',
             'created_at' => $now,
             'updated_at' => $now,
@@ -872,8 +876,14 @@ final class Store {
             return 0;
         }
         try {
-            return $wpdb->insert(self::table_name(), $values) === 1 ? (int) $wpdb->insert_id : 0;
+            $id = $wpdb->insert(self::table_name(), $values) === 1 ? (int) $wpdb->insert_id : 0;
         } finally { self::release_publish_lock($media_claim); }
+        if ($id > 0) self::notify_draft_saved($id);
+        return $id;
+    }
+
+    private static function notify_draft_saved(int $id): void {
+        if (function_exists('do_action')) do_action('roxy_social_draft_saved', $id);
     }
 
     public static function sanitize_media_urls($urls): array {
@@ -931,6 +941,7 @@ final class Store {
         try {
             $row = self::find($id);
             if (!$row || self::has_ambiguous_removal($row) || $revision === '' || !hash_equals(self::draft_revision($row), $revision)) return false;
+            if ($status === 'approved' && ($row['platform'] ?? 'both') === 'none') return false;
             $transitions = ['draft' => ['approved', 'skipped'], 'approved' => ['draft', 'skipped'], 'needs_review' => ['approved', 'draft', 'skipped'], 'failed' => ['approved', 'draft', 'skipped']];
             if (!$row || !in_array($status, $transitions[(string) $row['status']] ?? [], true)) return false;
             return self::compare_publish_status($id, (string) $row['status'], $status, $claim);
@@ -1042,14 +1053,17 @@ final class Store {
             }
             if ($owned_attachment_id > 0 && ($next_attachment_id !== $owned_attachment_id || $media_url_detaches)
                 && !self::queue_detached_media($owned_attachment_id, $id)) return false;
-            return self::save_publish_values($id, $values, $claim, $media_claim);
+            $saved = self::save_publish_values($id, $values, $claim, $media_claim);
         } finally {
             self::release_publish_lock($claim);
             if ($media_claim) self::release_publish_lock($media_claim);
         }
+        if ($saved) self::notify_draft_saved($id);
+        return $saved;
     }
 
     public static function approve_snapshot(array $expected): bool {
+        if (($expected['platform'] ?? 'both') === 'none') return false;
         if (($expected['status'] ?? '') !== 'draft' || !empty($expected['last_error'])) return false;
         return self::save_draft_snapshot($expected, ['status' => 'approved']);
     }
@@ -1307,9 +1321,10 @@ final class Store {
         } finally { self::release_publish_lock($claim); }
     }
 
-    public static function update_draft(int $id, string $text, string $scheduled_for, ?string $media_url = null, ?string $media_type = null, string $revision = '', ?array $media_urls = null, bool $publish_facebook_story = false): bool {
+    public static function update_draft(int $id, string $text, string $scheduled_for, ?string $media_url = null, ?string $media_type = null, string $revision = '', ?array $media_urls = null, bool $publish_facebook_story = false, ?string $platform = null): bool {
         $expected = self::find($id);
         if (!$expected || $revision === '' || !hash_equals(self::draft_revision($expected), $revision)) return false;
+        if ($platform !== null && !in_array($platform, ['both', 'facebook', 'instagram', 'none'], true)) return false;
         $values = [
             'post_text' => sanitize_textarea_field($text),
             'scheduled_for' => sanitize_text_field($scheduled_for),
@@ -1319,8 +1334,9 @@ final class Store {
             'last_error' => null,
             'publish_facebook_story' => $publish_facebook_story
                 && ($media_type ?? (string) ($expected['media_type'] ?? '')) === 'video'
-                && in_array((string) ($expected['platform'] ?? 'both'), ['both', 'facebook'], true) ? 1 : 0,
+                && in_array($platform ?? (string) ($expected['platform'] ?? 'both'), ['both', 'facebook'], true) ? 1 : 0,
         ];
+        if ($platform !== null) $values['platform'] = $platform;
         if ($media_url !== null) {
             $values['media_url'] = esc_url_raw($media_url);
             $values['media_type'] = in_array($media_type, ['image', 'video'], true) ? $media_type : 'image';

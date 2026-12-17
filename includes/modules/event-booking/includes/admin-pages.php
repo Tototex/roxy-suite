@@ -532,7 +532,11 @@ function roxy_eb_admin_bookings_page() {
                                     $settings = roxy_eb_get_settings();
                                     if (($settings['sling_mode'] ?? 'disabled') !== 'disabled') roxy_eb_sling_enqueue_sync($booking_id, 'admin_edit');
                                 }
-                                if ($send_email && $booking_after) {
+                                $online_balance = $booking_after ? roxy_eb_sync_booking_balance($booking_before, $booking_after) : false;
+                                if (is_wp_error($online_balance)) {
+                                    echo '<div class="notice notice-error"><p>' . esc_html($online_balance->get_error_message()) . '</p></div>';
+                                }
+                                if ($send_email && $booking_after && $online_balance === false) {
                                     if (($booking_after['payment_method'] ?? '') === 'invoice') {
                                         roxy_eb_email_customer_invoice_booking($booking_after);
                                     } else {

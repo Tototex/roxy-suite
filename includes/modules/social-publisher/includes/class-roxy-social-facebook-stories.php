@@ -5,6 +5,7 @@ if (!defined('ABSPATH')) exit;
 
 final class FacebookStories {
     private const SEGMENT_SECONDS = 58;
+    private const MAX_SEGMENT_SECONDS = 59.5;
 
     public static function tools_available(): bool {
         $ffmpeg = self::ffmpeg_path();
@@ -21,9 +22,14 @@ final class FacebookStories {
 
         $duration = self::duration($ffmpeg, $source);
         if ($duration <= 0) return ['error' => 'Facebook Story video duration could not be read.'];
-        $expected = (int) ceil($duration / self::SEGMENT_SECONDS);
         $state = $state_json !== '' ? json_decode($state_json, true) : null;
-        if (!is_array($state)) $state = ['version' => 1, 'expected' => 0, 'ids' => [], 'pending_id' => ''];
+        if (!is_array($state)) $state = ['version' => 2, 'expected' => 0, 'ids' => [], 'pending_id' => ''];
+        if (empty($state['expected']) && empty($state['ids']) && empty($state['pending_id'])) $state['version'] = 2;
+        // Keep the original boundaries for resumable uploads. New uploads use
+        // balanced segments so a nearly one-minute trailer has no tiny tail.
+        $legacy = (int) ($state['version'] ?? 1) < 2;
+        [$expected, $segment_seconds] = self::segment_plan($duration, $legacy);
+        $segment_time = number_format($segment_seconds, 6, '.', '');
         if ((int) ($state['expected'] ?? 0) === 0) {
             $state['expected'] = $expected;
             if (!Store::set_facebook_story_state($id, wp_json_encode($state), Publisher::worker_claim())) return ['error' => 'Facebook Story processing could not be saved.'];
@@ -50,8 +56,8 @@ final class FacebookStories {
         try {
             $pattern = trailingslashit($dir) . 'segment-%03d.mp4';
             $command = escapeshellarg($ffmpeg) . ' -hide_banner -loglevel error -nostdin -y -cpucount 1 -threads 1 -filter_threads 1 -filter_complex_threads 1 -i ' . escapeshellarg($source)
-                . ' -map 0:v:0 -map ' . escapeshellarg('0:a?') . ' -c:v libx264 -preset ultrafast -crf 24 -pix_fmt yuv420p -threads 1 -g 60 -keyint_min 60 -sc_threshold 0 -force_key_frames ' . escapeshellarg('expr:gte(t,n_forced*' . self::SEGMENT_SECONDS . ')')
-                . ' -c:a aac -b:a 128k -ac 2 -f segment -segment_time ' . self::SEGMENT_SECONDS . ' -reset_timestamps 1 ' . escapeshellarg($pattern) . ' 2>&1';
+                . ' -map 0:v:0 -map ' . escapeshellarg('0:a?') . ' -c:v libx264 -preset ultrafast -crf 24 -pix_fmt yuv420p -threads 1 -g 60 -keyint_min 60 -sc_threshold 0 -force_key_frames ' . escapeshellarg('expr:gte(t,n_forced*' . $segment_time . ')')
+                . ' -c:a aac -b:a 128k -ac 2 -f segment -segment_time ' . $segment_time . ' -reset_timestamps 1 ' . escapeshellarg($pattern) . ' 2>&1';
             exec($command, $output, $exit_code);
             if ($exit_code !== 0) return ['error' => 'FFmpeg could not prepare the Facebook Story video. Check the source format and server logs.'];
             $segments = glob(trailingslashit($dir) . 'segment-*.mp4') ?: [];
@@ -145,6 +151,11 @@ final class FacebookStories {
                 @rmdir($dir_realpath);
             }
         }
+    }
+
+    private static function segment_plan(float $duration, bool $legacy): array {
+        $count = (int) ceil($duration / ($legacy ? self::SEGMENT_SECONDS : self::MAX_SEGMENT_SECONDS));
+        return [$count, $legacy ? self::SEGMENT_SECONDS : $duration / $count];
     }
 
     private static function source_file(array $row): string {

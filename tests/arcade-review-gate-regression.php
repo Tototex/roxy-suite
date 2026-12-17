@@ -20,6 +20,7 @@ function esc_url($value) { return $value; }
 function esc_html($value) { return $value; }
 function wp_login_url($value) { return $value; }
 function get_permalink() { return 'https://example.test/arcade/'; }
+function add_query_arg($key, $value, $url) { return $url . '?' . rawurlencode($key) . '=' . rawurlencode($value); }
 function wp_mail(...$args) { $GLOBALS['mail'][]=$args; return $GLOBALS['mail_result']??true; }
 function wcs_create_subscription(...$args) { throw new RuntimeException('Monthly worker must never create a subscription.'); }
 final class ReviewGateDatabase {

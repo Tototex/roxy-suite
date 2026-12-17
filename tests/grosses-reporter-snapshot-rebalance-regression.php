@@ -114,7 +114,7 @@ namespace RoxyGrosses {
       self::$unmatched_concessions[$date] = $lines; return count($lines);
     }
   }
-  final class RefundSnapshot {}
+  final class RefundSnapshot { public static function load(...$args): self { return new self(); } }
   final class Fixture {
     public static bool $zero_refund = false;
     public static bool $no_sales = false;
@@ -162,7 +162,7 @@ namespace {
   if (!is_file($candidate)) { fwrite(STDERR, "Missing Reporter candidate: {$candidate}\n"); exit(2); }
   $source = file_get_contents($candidate);
   $movie_call = '$reports = self::build_reports($report_date);';
-  $live_call = '$rows = self::build_live_reports($report_date);';
+  $live_call = '$rows = self::build_live_reports($report_date, false, true, $refund_snapshot);';
   if (substr_count($source, $movie_call) !== 3 || substr_count($source, $live_call) !== 1) throw new RuntimeException('Reporter builder boundaries changed; fixture refused an unsafe rewrite.');
   $source = str_replace($movie_call, '$reports = \\RoxyGrosses\\Fixture::movie_rows($report_date);', $source);
   $source = str_replace($live_call, '$rows = \\RoxyGrosses\\Fixture::live_rows($report_date);', $source);
@@ -339,6 +339,28 @@ namespace {
     '500 eligible Square lines preserve exact allocation while same-day showing queries stay constant');
   $GLOBALS['grosses_fixture_enable_showings'] = false;
 
+  // The matinee and two consecutive rentals must keep separate totals.
+  $three_event_date = '2038-05-13';
+  \RoxyGrosses\Store::$movie[$three_event_date] = [
+    ['id'=>9910,'show_time'=>'2:30 PM','general_qty'=>1,'discount_qty'=>0,'group_qty'=>0,'is_locked'=>0,'concessions_total'=>0],
+  ];
+  \RoxyGrosses\Store::$rental[$three_event_date] = [
+    ['id'=>9911,'show_time'=>'5:00 PM','reserved_start_at'=>"$three_event_date 17:00:00",'reserved_end_at'=>"$three_event_date 20:00:00",'is_locked'=>0,'concessions_total'=>0],
+    ['id'=>9912,'show_time'=>'8:30 PM','reserved_start_at'=>"$three_event_date 20:00:00",'reserved_end_at'=>"$three_event_date 23:00:00",'is_locked'=>0,'concessions_total'=>0],
+  ];
+  foreach (['14:00:00'=>300,'17:44:00'=>650,'20:00:00'=>800] as $time => $amount) {
+    \RoxyGrosses\Square::$orders[$three_event_date][] = [
+      'id'=>'three-event-order-'.$time,'closed_at'=>$three_event_date.'T'.$time.'-07:00',
+      'line_items'=>[['uid'=>'three-event-line-'.$time,'item_type'=>'ITEM','catalog_object_id'=>'snack','name'=>'Snack','quantity'=>'1','total_money'=>['amount'=>$amount,'currency'=>'USD']]],
+    ];
+  }
+  \RoxyGrosses\Square::with_sale_snapshot(static fn() => $call('rebalance_concessions_for_date', [$three_event_date]));
+  $check((float) \RoxyGrosses\Store::$movie[$three_event_date][0]['concessions_total'] === 3.0
+    && (float) \RoxyGrosses\Store::$rental[$three_event_date][0]['concessions_total'] === 6.50
+    && (float) \RoxyGrosses\Store::$rental[$three_event_date][1]['concessions_total'] === 8.0
+    && !isset(\RoxyGrosses\Store::$unmatched_concessions[$three_event_date]),
+    'matinee and consecutive rental sales post separately, including the exact rental boundary');
+
   // The production allocator must include rows past the old 1,000-row cap.
   $large_date = '2038-05-03';
   for ($i = 1; $i <= 1001; $i++) \RoxyGrosses\Store::$movie[$large_date][] = [
@@ -364,7 +386,7 @@ namespace {
   ];
   \RoxyGrosses\Square::$orders[$unmatched_date] = [[
     'id' => 'unmatched-order-fixture',
-    'closed_at' => $unmatched_date . 'T23:30:00-07:00',
+    'closed_at' => '2038-05-05T01:30:00-07:00',
     'line_items' => [['uid'=>'unmatched-line-fixture','item_type'=>'ITEM','catalog_object_id'=>'snack','name'=>'Snack','quantity'=>'1','total_money'=>['amount'=>1250,'currency'=>'USD']]],
   ]];
   $before_unmatched_writes = count(\RoxyGrosses\Store::$updates);
@@ -526,7 +548,7 @@ namespace {
     ['id'=>7004,'show_time'=>'9:00 PM','general_qty'=>1,'discount_qty'=>0,'group_qty'=>0,'is_locked'=>0,'concessions_total'=>0],
   ];
   \RoxyGrosses\Square::$orders[$queue_failure_date] = [[
-    'id' => 'unmatched-order-queue-failure', 'closed_at' => $queue_failure_date . 'T23:30:00-07:00',
+    'id' => 'unmatched-order-queue-failure', 'closed_at' => '2038-05-06T01:30:00-07:00',
     'line_items' => [['uid'=>'unmatched-line-queue-failure','item_type'=>'ITEM','catalog_object_id'=>'snack','name'=>'Snack','quantity'=>'1','total_money'=>['amount'=>1250,'currency'=>'USD']]],
   ]];
   \RoxyGrosses\Store::$fail_unmatched_write = true;
