@@ -97,6 +97,10 @@ class Admin {
         if (roxy_suite_module_enabled('will_call') && function_exists('roxy_will_call_admin_page') && roxy_suite_user_can_access_admin()) {
             $available_tabs['will-call'] = 'Will Call';
         }
+        if (function_exists('wc_get_orders')) {
+            $available_tabs['gift-pickup'] = 'Gift Card Pickup';
+            $available_tabs['card-work'] = 'Cards to Prepare';
+        }
 
         if (
             roxy_suite_module_enabled('sub_check') &&
@@ -141,6 +145,12 @@ class Admin {
         echo '</div>';
 
         switch ($tab) {
+            case 'card-work':
+                GiftPickup::work();
+                break;
+            case 'gift-pickup':
+                GiftPickup::page();
+                break;
             case 'will-call':
                 roxy_will_call_admin_page(false, false);
                 break;

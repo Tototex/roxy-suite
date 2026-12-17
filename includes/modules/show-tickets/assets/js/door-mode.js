@@ -255,6 +255,16 @@
     if (!token || busy) return;
     busy = true; pauseScanning(); setOverlay('Ticket found — review result'); setNote('Validating ticket…');
     try {
+      if (token.startsWith('ROXYGC-')) {
+        setOverlay('Gift card pickup');
+        setNote('Check pickup status before loading a card.');
+        const answer = await post({action:'roxy_gift_lookup', nonce:cfg.nonce, code:token});
+        resultEl.innerHTML = (answer.success ? answer.data : '<p>Certificate unavailable. Check Gift Card Pickup before issuing.</p>') +
+          '<button type="button" class="button roxy-door-rescan">Done / Next Scan</button>';
+        bindResultActions({});
+        showModal();
+        return;
+      }
       const json = await post({action:'roxy_st_door_validate', nonce:cfg.nonce, token, lock_showing_id:String(currentLockShowingId()), auto_admit:autoResumeEnabled() ? '1' : '0'});
       if (!json || !json.success) throw new Error((json && json.data && json.data.message) || 'Validation failed');
       const payload = json.data || {};

@@ -93,6 +93,7 @@ Roxy_Suite_Checkout::boot();
 
 // ── Unified admin menu ─────────────────────────────────────────────────────────
 require_once ROXY_SUITE_PATH . 'includes/class-roxy-suite-admin.php';
+require_once ROXY_SUITE_PATH . 'includes/class-roxy-gift-pickup.php';
 \RoxySuite\Admin::init();
 
 // ── Health check ───────────────────────────────────────────────────────────────
