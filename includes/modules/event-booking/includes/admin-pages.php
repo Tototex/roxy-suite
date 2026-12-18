@@ -520,6 +520,11 @@ function roxy_eb_admin_bookings_page() {
                                 $update['pizza_checked_by'] = null;
                             }
 
+                            if (class_exists('Roxy_EB_Square') && Roxy_EB_Square::linked($booking_id)
+                                && Roxy_EB_Square::changed($booking_before, array_merge($booking_before, $update))) {
+                                echo '<div class="notice notice-error"><p>Square invoice linked. Review the invoice before changing this booking.</p></div>';
+                                return;
+                            }
                             $res = roxy_eb_repo_update_booking($booking_id, $update);
                             if (is_wp_error($res)) echo '<div class="notice notice-error"><p>' . esc_html($res->get_error_message()) . '</p></div>';
                             else {
@@ -626,6 +631,7 @@ if (isset($_GET['roxy_eb_action']) && $_GET['roxy_eb_action'] === 'edit' && isse
     $edit_id = intval($_GET['booking_id']);
     $b = roxy_eb_repo_get_booking($edit_id);
     if ($b):
+        if (class_exists('Roxy_EB_Square')) Roxy_EB_Square::panel($b);
         $doorsOpen = roxy_eb_mysql_to_dt($b['doors_open_at']);
         $dateVal = $doorsOpen ? $doorsOpen->format('Y-m-d') : '';
         $timeVal = $doorsOpen ? $doorsOpen->format('H:i') : '';
@@ -712,6 +718,9 @@ if (isset($_GET['roxy_eb_action']) && $_GET['roxy_eb_action'] === 'edit' && isse
                             <?php if ($booking['status'] !== 'cancelled'): ?>
                                 <?php $editUrl = add_query_arg(array_merge($base_args, ['roxy_eb_action' => 'edit', 'booking_id' => intval($booking['id'])]), admin_url('admin.php')); ?>
                                 <a class="button" href="<?php echo esc_url($editUrl); ?>">Edit</a>
+                                <?php if (class_exists('Roxy_EB_Square') && Roxy_EB_Square::visible($booking)): ?>
+                                    <a class="button" href="<?php echo esc_url($editUrl . '&square=1#square-invoice'); ?>">Square invoice</a>
+                                <?php endif; ?>
                                 <?php $cancelUrl = add_query_arg(array_merge($base_args, ['roxy_eb_action' => 'cancel', 'booking_id' => intval($booking['id']), '_wpnonce' => wp_create_nonce('roxy_eb_admin_cancel_' . intval($booking['id']))]), admin_url('admin.php')); ?>
                                 <a class="button" href="<?php echo esc_url($cancelUrl); ?>" onclick="return confirm('Cancel this booking?');">Cancel</a>
                                 <?php if (($ss === 'error' || $ss === 'failed')): ?>

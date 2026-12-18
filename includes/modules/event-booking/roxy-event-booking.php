@@ -27,6 +27,7 @@ require_once ROXY_EB_PLUGIN_DIR . 'includes/repository.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/availability.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/woo.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/booking-balances.php';
+require_once ROXY_EB_PLUGIN_DIR . 'includes/square-invoices.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/shortcode.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/my-account.php';
 require_once ROXY_EB_PLUGIN_DIR . 'includes/admin-pages.php';

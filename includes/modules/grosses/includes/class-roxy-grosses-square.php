@@ -347,7 +347,7 @@ class Square {
     }
   }
 
-  private static function request(string $method, string $path, array $body = null, ?float $deadline = null): array {
+  public static function request(string $method, string $path, array $body = null, ?float $deadline = null): array {
     if ($deadline !== null && microtime(true) >= $deadline) throw new \RuntimeException('Square retrieval timed out. No partial result was returned.');
     $settings = Settings::get_all();
     $token = Settings::square_access_token();

@@ -2058,7 +2058,7 @@ class Reporter {
     foreach ($dates as $date) self::rebalance_concessions_for_date($date);
   }
 
-  private static function rebalance_concessions_for_date(string $report_date, ?array $orders_override = null): array {
+  public static function rebalance_concessions_for_date(string $report_date, ?array $orders_override = null): array {
     if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $report_date)) {
       return ['rows' => 0, 'updated' => 0, 'concessions_total' => 0.0];
     }
@@ -2157,7 +2157,7 @@ class Reporter {
     });
   }
 
-  // Only explicitly linked, concessions-only Square orders use the service date.
+  // Only the concession lines of explicitly linked invoices use the service date.
   // Keep the original close timestamp intact for payment and cashflow reporting.
   private static function rental_concession_orders(array $orders, string $from, string $to): array {
     $links = function_exists('get_option') ? get_option('roxy_grosses_rental_invoice_links', []) : [];
@@ -2168,12 +2168,17 @@ class Reporter {
     foreach (Square::retrieve_orders(array_keys($due)) as $order) {
       $link = $due[$order['id']];
       if (($order['state'] ?? '') !== 'COMPLETED') continue;
+      if (isset($link['rental_cents'])) {
+        $order['line_items'] = array_values(array_filter($order['line_items'], static fn($item) =>
+          !in_array($item['name'] ?? '', ['Theater rental', 'Booking charge'], true)));
+      }
       $net = 0;
       foreach ($order['line_items'] as $item) $net += self::square_line_item_concession_cents($item);
       if (($order['reference_id'] ?? '') !== $link['reference'] || !empty($order['refunds']) || !empty($order['returns'])
         || ($order['total_money']['amount'] ?? null) !== $link['total_cents'] || $net !== $link['net_cents']) {
         throw new \RuntimeException('Linked Square rental invoice changed. Verify the concession amounts before refreshing.');
       }
+      if (!$net) continue;
       $order['_rental_entry_id'] = $link['entry_id'];
       $order['_service_date'] = $link['date'];
       $orders[] = $order;
@@ -2185,6 +2190,10 @@ class Reporter {
     $link = get_option('roxy_grosses_rental_invoice_links', [])[$id] ?? null;
     if (!$link) return;
     try {
+      if (class_exists('Roxy_EB_Square') && isset($link['invoice_id'])) {
+        Roxy_EB_Square::refresh($id);
+        return;
+      }
       $order = Square::retrieve_orders([$id])[0];
       if (($order['state'] ?? '') === 'COMPLETED') {
         $row = Store::get_rental_entry($link['entry_id']);
