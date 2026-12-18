@@ -2191,7 +2191,7 @@ class Reporter {
     if (!$link) return;
     try {
       if (class_exists('Roxy_EB_Square') && isset($link['invoice_id'])) {
-        Roxy_EB_Square::refresh($id);
+        \Roxy_EB_Square::refresh($id);
         return;
       }
       $order = Square::retrieve_orders([$id])[0];

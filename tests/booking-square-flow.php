@@ -28,11 +28,12 @@ class Store {
     static function rental_entries_table_name() {return 'rentals';}
     static function sync_event_bookings_to_rentals($a,$b) {}
 }
+require dirname(__DIR__).'/includes/modules/grosses/includes/class-roxy-grosses-reporter.php';
 class Reporter {
     static $day;
-    static function rebalance_concessions_for_date($day) {self::$day=$day;}
+    public static function rebalance_concessions_for_date(string $day, ?array $orders_override = null): array {self::$day=$day;return [];}
 }
-foreach (['Store','Settings','Square','Reporter'] as $class) class_alias($class,'RoxyGrosses\\'.$class);
+foreach (['Store','Settings','Square'] as $class) class_alias($class,'RoxyGrosses\\'.$class);
 $wpdb=new class {
     public $prefix='test';
     function get_var($q){return 1;}
@@ -51,7 +52,9 @@ function roxy_eb_booking_revision($b){return 'version';}
 function roxy_eb_repo_get_booking($id){return $GLOBALS['b'];}
 function roxy_eb_repo_update_booking($id,$updates){$GLOBALS['b']=array_merge($GLOBALS['b'],$updates);return true;}
 function is_wp_error($r){return false;}
-require dirname(__DIR__).'/includes/modules/event-booking/includes/square-invoices.php';
+// Substitute only the reporting side effect. Exercise the real scheduled callback.
+$source=file_get_contents(dirname(__DIR__).'/includes/modules/event-booking/includes/square-invoices.php');
+eval(substr(str_replace('use RoxyGrosses\{Square, Settings, Store, Reporter};', 'use RoxyGrosses\{Square, Settings, Store};', $source),5));
 $b=['id'=>1,'invoice_status'=>'pending','status'=>'pending_invoice','customer_email'=>'test@example.org','pizza_total'=>0,'bulk_concessions_total'=>0];
 $d=['booking'=>$b,'date'=>'2026-12-14','due'=>'2026-12-17','order'=>['location_id'=>'site','reference_id'=>'ref'],
     'quote'=>['total_money'=>['amount'=>42000],'total_tax_money'=>['amount'=>100]],'waive'=>false,'replace'=>false,
@@ -65,6 +68,6 @@ Roxy_EB_Square::refresh($id);
 if (Square::$sends!==1 || !$scheduled || $b['invoice_status']!=='sent' || Reporter::$day) throw new Exception('Send or duplicate protection');
 Square::$v['status']='PAID';
 Square::$order['state']='COMPLETED';
-Roxy_EB_Square::refresh($id);
+\RoxyGrosses\Reporter::check_rental_invoice($id);
 if ($scheduled || $b['invoice_status']!=='paid' || $b['status']!=='confirmed' || Reporter::$day!=='2026-12-14') throw new Exception('Settlement');
 echo "Square booking lifecycle passed.\n";
