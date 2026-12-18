@@ -4,6 +4,11 @@ on:
   push:
     branches:
       - master
+    # Test-only pushes have no package changes and must not retag an existing release.
+    paths-ignore:
+      - 'tests/**'
+      - '.github/workflows/php-compatibility.yml'
+      - '.github/workflows/release-on-version-push.yml'
 
 permissions:
   contents: write
