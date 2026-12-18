@@ -9,6 +9,7 @@ $code=file_get_contents($root.'/includes/modules/arcade/roxy-arcade.php');
 $code=preg_replace('/^<\?php\s*/','',$code,1);
 $code=preg_replace("/define\('ROXY_ARCADE_VERSION', '[^']+'\);/",'', $code);
 $code=str_replace(['class Roxy_Arcade {','Roxy_Arcade::init();',"'roxy_arcade_award_claim_'"],['class ArcadePrizeFixture {','',"'".$prefix."'"],$code);
+$code = str_replace('__DIR__', var_export($root . '/includes/modules/arcade', true), $code);
 eval($code);
 $once=new ReflectionMethod('ArcadePrizeFixture','award_once');
 $user=0;$product=null;$subscriptions=[];$keys=[];$id_filter=null;$availability_filter=null;$connections=[];$real_lock_a=null;$real_lock_b=null;

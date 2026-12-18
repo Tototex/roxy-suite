@@ -138,9 +138,7 @@ try {
     echo 'Owned private draft fixture posts removed.'.PHP_EOL;
 }
 
-// Exercise the registered admin action itself. The handler intentionally exits
-// after redirecting, so shutdown performs the assertions and removes only the
-// private fixture-owned drafts created by this route request.
+// Intercept the redirect before WP-CLI exits so failures retain their diagnostics.
 if (!function_exists('roxy_suite_user_can_access_admin')) {
     function roxy_suite_user_can_access_admin(): bool { return true; }
 }
@@ -197,9 +195,10 @@ $route_capture = static function ($post_id, $post) use (&$route_created_ids, $ro
         $GLOBALS['ticket_weekend_route_created_ids'][(int) $post_id] = true;
     }
 };
-$route_redirect = static function ($location) { $GLOBALS['ticket_weekend_route_redirect'] = (string) $location; return $location; };
+final class WeekendFixtureRedirect extends RuntimeException {}
+$route_redirect = static function ($location) { throw new WeekendFixtureRedirect($location); };
 add_action('wp_after_insert_post', $route_capture, 10, 4);
-add_filter('wp_redirect', $route_redirect, 10, 2);
+add_filter('wp_redirect', $route_redirect, -100, 2);
 \RoxyST\CPT::register();
 $_GET['post_id'] = $route_source_id;
 $_REQUEST['post_id'] = $route_source_id;
@@ -211,7 +210,10 @@ $GLOBALS['ticket_weekend_route_created_ids'] = $route_created_ids;
 $GLOBALS['ticket_weekend_route_checks'] = &$checks;
 $GLOBALS['ticket_weekend_route_mail_calls'] = &$mail_calls;
 $GLOBALS['ticket_weekend_route_http_calls'] = &$http_calls;
-register_shutdown_function(static function () use ($wpdb, $route_capture, $route_redirect): void {
+try {
+    do_action('admin_action_roxy_duplicate_weekend');
+    throw new RuntimeException('Registered admin duplicate route returned without completing its redirect.');
+} catch (WeekendFixtureRedirect $response) {
     $title = (string) $GLOBALS['ticket_weekend_route_title'];
     $source_id = (int) $GLOBALS['ticket_weekend_route_source_id'];
     $created_ids = $GLOBALS['ticket_weekend_route_created_ids'];
@@ -222,7 +224,7 @@ register_shutdown_function(static function () use ($wpdb, $route_capture, $route
         echo 'PASS: ' . $message . "\n";
     };
     try {
-        $redirect = (string) ($GLOBALS['ticket_weekend_route_redirect'] ?? '');
+        $redirect = $response->getMessage();
         $check(strpos($redirect, 'roxy_dup_weekend=success') !== false && strpos($redirect, 'roxy_dup_weekend_created=1') !== false, 'real admin route duplicates one showing and redirects with success');
         $rows = $wpdb->get_results($wpdb->prepare("SELECT ID,post_type,post_status FROM {$wpdb->posts} WHERE post_title=%s", $title));
         $children = array_values(array_filter((array) $rows, static function ($row) use ($source_id): bool { return (int) $row->ID !== $source_id; }));
@@ -250,11 +252,9 @@ register_shutdown_function(static function () use ($wpdb, $route_capture, $route
             if (get_post((int) $id)) throw new RuntimeException('Admin duplicate fixture cleanup failed for owned post ' . (int) $id);
         }
         remove_action('wp_after_insert_post', $route_capture, 10);
-        remove_filter('wp_redirect', $route_redirect, 10);
+        remove_filter('wp_redirect', $route_redirect, -100);
         remove_filter('pre_option_timezone_string', $route_timezone);
     }
     echo 'Admin route fixture drafts removed.'.PHP_EOL;
     echo 'Passed ' . (int) $checks . " installed weekend-duplicate checks including the registered admin route.\n";
-});
-do_action('admin_action_roxy_duplicate_weekend');
-throw new RuntimeException('Registered admin duplicate route returned without completing its redirect.');
+}

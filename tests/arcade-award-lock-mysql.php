@@ -7,6 +7,7 @@ if (!is_string($source)) throw new RuntimeException('Could not load Arcade sourc
 $source = preg_replace('/^<\?php\s*/', '', $source, 1);
 $source = preg_replace("/define\('ROXY_ARCADE_VERSION', '[^']+'\);/", '', $source);
 $source = str_replace(['class Roxy_Arcade {', 'Roxy_Arcade::init();'], ['class ArcadeAwardLockFixture {', ''], $source);
+$source = str_replace('__DIR__', var_export($root . '/includes/modules/arcade', true), $source);
 eval($source);
 
 $acquire = new ReflectionMethod('ArcadeAwardLockFixture', 'acquire_award_lock');
