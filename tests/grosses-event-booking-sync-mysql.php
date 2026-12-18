@@ -81,6 +81,7 @@ try {
   ) ENGINE=InnoDB") === false) throw new RuntimeException('Could not create private Event Booking source table.');
   $created_tables[] = $bookings;
 
+  update_option('timezone_string', 'America/Los_Angeles');
   $start = '2026-06-10 16:00:00';
   $end = '2026-06-10 20:00:00';
   $wpdb->insert($bookings, [
@@ -89,8 +90,8 @@ try {
     'business_name' => 'Fixture Company', 'customer_first_name' => 'Casey', 'customer_last_name' => 'Tester', 'total_price' => '425.00',
   ]);
   $wpdb->insert($bookings, [
-    'id' => 900002, 'visibility' => 'public', 'status' => 'confirmed', 'reserved_start_at' => $start,
-    'reserved_end_at' => $end, 'total_price' => '999.00',
+    'id' => 900002, 'visibility' => 'public', 'status' => 'confirmed', 'reserved_start_at' => '2026-07-10 16:00:00',
+    'reserved_end_at' => '2026-07-10 20:00:00', 'total_price' => '999.00',
   ]);
   if ($wpdb->last_error !== '') throw new RuntimeException('Could not seed private Event Booking rows.');
 
@@ -98,7 +99,7 @@ try {
   $check(in_array('2026-06-10', $initial_preview, true), 'pre-sync preview includes sale dates for new rentals so Square data can be loaded before source writes');
   $first = $store::sync_event_bookings_to_rentals('2026-06-01', '2026-06-30');
   $rows = $wpdb->get_results('SELECT * FROM ' . $store::rental_entries_table_name() . ' ORDER BY id ASC', ARRAY_A);
-  $check($first['created'] === 1 && count($rows) === 1, 'imports only the private booking in the requested date range');
+  $check($first['created'] === 1 && count($rows) === 1, 'June sync excludes July bookings');
   $row = $rows[0];
   $check($row['source_type'] === 'event_booking' && $row['source_ref'] === 'booking:900001'
       && $row['reserved_start_at'] === $start && $row['reserved_end_at'] === $end,
@@ -106,6 +107,11 @@ try {
   $check($row['rental_title'] === 'Private Rental - Fixture Company' && $row['show_time'] === '4:30 PM'
       && $row['customer_name'] === 'Casey Tester' && $row['status'] === 'Paid' && (float) $row['invoice_amount'] === 425.0,
     'maps rental title, doors-open time, customer, invoice status and amount');
+
+  $public_sync = $store::sync_event_bookings_to_rentals('2026-07-01', '2026-07-31');
+  $public_row = $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . $store::rental_entries_table_name() . ' WHERE source_ref = %s', 'booking:900002'), ARRAY_A);
+  $check($public_sync['created'] === 1 && $public_row['rental_type'] === 'Public Rental'
+      && (float)$public_row['invoice_amount'] === 999.0, 'confirmed public rentals are included in their own month');
 
   // Chain the real booking sync to the real Reporter allocator and rental dashboard
   // summary using only randomized private Grosses tables and a local Square fixture.
@@ -117,7 +123,6 @@ try {
     $reporter_source = str_replace('namespace RoxyGrosses;', 'namespace ' . $namespace . ';', $reporter_source);
     eval($reporter_source);
   }
-  update_option('timezone_string', 'America/Los_Angeles');
   update_option('roxy_grosses_settings', ['report_timezone' => 'America/Los_Angeles']);
   $wpdb->insert($bookings, [
     'id' => 900010, 'visibility' => 'private', 'status' => 'confirmed', 'invoice_status' => 'paid',
