@@ -813,6 +813,7 @@ jobs:
             capacity-walkup-regression.php
             reservation-storage-verification-regression.php
             checkout-cart-regression.php
+            guest-order-history.php
             core-storage-regression.php
             deployment-manifest-regression.php
             grosses-attachments-regression.php

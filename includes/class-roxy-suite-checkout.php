@@ -6,8 +6,44 @@ final class Roxy_Suite_Checkout {
     private static ?array $completed_cart = null;
 
     public static function boot(): void {
+        add_action('woocommerce_account_orders_endpoint', [__CLASS__, 'sync_guest_history'], 5, 0);
+        add_action('woocommerce_account_dashboard', [__CLASS__, 'order_help']);
+        add_action('woocommerce_email_after_order_table', [__CLASS__, 'guest_receipt'], 24, 4);
         add_action('woocommerce_before_cart_emptied', [__CLASS__, 'capture'], 10, 1);
         add_filter('woocommerce_checkout_no_payment_needed_redirect', [__CLASS__, 'complete'], 10, 2);
+    }
+
+    // Woo links historical purchases at verification. Repeat that lookup before
+    // the Orders query to include guest purchases made after verification.
+    public static function sync_guest_history(): void {
+        $id = get_current_user_id();
+        $service = \Automattic\WooCommerce\Internal\CustomerEmailVerification\EmailVerificationService::class;
+        if (!$id || !class_exists($service) || !function_exists('wc_get_container')
+            || !function_exists('wc_update_new_customer_past_orders')) return;
+        try {
+            if (wc_get_container()->get($service)->is_verified($id)) {
+                wc_update_new_customer_past_orders($id);
+            }
+        } catch (\Throwable $e) {
+            error_log('Roxy: guest order history sync failed for account '.(int)$id);
+            wc_print_notice('We could not check for guest purchases. Please refresh or contact The Roxy with your order number.', 'notice');
+        }
+    }
+
+    public static function order_help(): void {
+        echo '<p>Looking for tickets from a guest checkout? Open <a href="'.esc_url(wc_get_account_endpoint_url('orders')).'">Orders</a> with the email you used at checkout. Confirm your email if prompted, then select View for your tickets.</p>';
+    }
+
+    public static function guest_receipt($order, $admin, $plain, $email): void {
+        if ($admin || !$order || $order->get_customer_id() ||
+            !in_array($email->id ?? '', ['customer_processing_order','customer_completed_order'], true)) return;
+        $url = wc_get_account_endpoint_url('orders');
+        $help = 'Checked out as a guest? Sign in or create an account using your checkout email. Open Orders and confirm your email if prompted to see past purchases.';
+        if ($plain) {
+            echo "\n".$help."\n".esc_url_raw($url)."\n";
+        } else {
+            echo '<p>'.esc_html($help).' <a href="'.esc_url($url).'">View orders</a></p>';
+        }
     }
 
     private static function identity(array $cart): array {
