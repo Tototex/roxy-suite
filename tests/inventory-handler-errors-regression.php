@@ -73,6 +73,8 @@ if (($argv[1] ?? '') === '--worker') {
   function get_option($key,$default=false) { return $GLOBALS['inventory_worker_option'] ?? $default; }
   function wp_mail($to,$subject,$body):bool { $GLOBALS['inventory_worker_mail_calls']++; $GLOBALS['inventory_worker_mail_to']=(string)$to; if($GLOBALS['inventory_worker_case']==='cancel_during_mail') { $_POST['order_id']=73; try { ($GLOBALS['inventory_worker_admin'])::cancel_order(); } catch (InventoryWorkerRedirect $e) { $GLOBALS['inventory_worker_cancel_redirect']=$e->url; } } if($GLOBALS['inventory_worker_case']==='throw_mail_uncertain')throw new RuntimeException('transport response lost'); return !in_array($GLOBALS['inventory_worker_case'],['unsent_status_failure','samekey_replay'],true); }
 
+  require_once dirname($candidate).'/class-roxy-inventory-scheduler.php';
+  class_alias(\RoxyInventory\StockAlerts::class,$namespace.'\\StockAlerts');
   $source=file_get_contents($candidate);
   if(!is_string($source)) throw new RuntimeException('Could not read candidate source.');
   $source=str_replace('namespace RoxyInventory;','namespace '.$namespace.';',$source);

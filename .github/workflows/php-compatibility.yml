@@ -92,7 +92,7 @@ jobs:
           mkdir -p "$wp_path/wp-content/plugins"
           ln -s "$GITHUB_WORKSPACE" "$wp_path/wp-content/plugins/roxy-suite"
           php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" eval '$flags = array_fill_keys(["arcade","sub_check","will_call","show_tickets","requested_showings","event_booking","grosses","inventory","social_publisher"], false); $flags["sub_check"] = true; $flags["show_tickets"] = true; $flags["requested_showings"] = true; $flags["event_booking"] = true; update_option("roxy_suite_modules", $flags);'
-          php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" plugin activate roxy-suite/roxy-suite.php
+          bash tests/activate-fixture-plugin.sh "$wp_path" roxy-suite/roxy-suite.php
           echo "R2_WP_PATH=$wp_path" >> "$GITHUB_ENV"
       - name: Run Member Check schema and live-SQL regressions
         shell: bash
@@ -424,7 +424,7 @@ jobs:
           mkdir -p "$wp_path/wp-content/plugins"
           ln -s "$GITHUB_WORKSPACE" "$wp_path/wp-content/plugins/roxy-suite"
           php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" eval '$flags = array_fill_keys(["arcade","sub_check","will_call","show_tickets","requested_showings","event_booking","grosses","inventory","social_publisher"], false); $flags["show_tickets"] = true; $flags["will_call"] = true; $flags["event_booking"] = true; update_option("roxy_suite_modules", $flags);'
-          php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" plugin activate roxy-suite/roxy-suite.php
+          bash tests/activate-fixture-plugin.sh "$wp_path" roxy-suite/roxy-suite.php
           output="$RUNNER_TEMP/event-booking-legacy-output.txt"
           if ROXY_EXPECT_HPOS=0 php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" eval-file "$GITHUB_WORKSPACE/tests/event-booking-hpos-lifecycle-woocommerce.php" >"$output" 2>&1; then
             cat "$output"
@@ -436,9 +436,9 @@ jobs:
           fi
           # Enable authoritative HPOS only after the isolated site deactivates
           # the plugin's intentionally conservative suite-wide declaration.
-          php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" plugin deactivate roxy-suite/roxy-suite.php
+          php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" eval 'require_once ABSPATH."wp-admin/includes/plugin.php"; deactivate_plugins("roxy-suite/roxy-suite.php");'
           php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" wc hpos enable
-          php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" plugin activate roxy-suite/roxy-suite.php
+          bash tests/activate-fixture-plugin.sh "$wp_path" roxy-suite/roxy-suite.php
           php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" eval '$u="\\Automattic\\WooCommerce\\Utilities\\OrderUtil"; if (!class_exists($u) || !$u::custom_orders_table_usage_is_enabled()) throw new RuntimeException("HPOS did not become authoritative in the isolated fixture."); global $wpdb; foreach (["wc_orders","wc_orders_meta"] as $n) { $t=$wpdb->prefix.$n; if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s",$t)) !== $t) throw new RuntimeException("Required HPOS table missing: ".$t); }'
           echo "HPOS_WP_PATH=$wp_path" >> "$GITHUB_ENV"
       - name: Run private HPOS order-marker contract
@@ -560,17 +560,17 @@ jobs:
           php "$RUNNER_TEMP/wp-cli.phar" core download --path="$wp_path" --skip-content
           php "$RUNNER_TEMP/wp-cli.phar" config create --path="$wp_path" --dbname=roxy_arcade_test --dbuser=root --dbpass=root --dbhost=127.0.0.1 --skip-check
           php "$RUNNER_TEMP/wp-cli.phar" core install --path="$wp_path" --url=http://roxy-arcade-test.invalid --title='Private Arcade prize fixture' --admin_user=fixture --admin_password=fixture-password --admin_email=fixture@example.invalid
-          php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" plugin install woocommerce --activate
           php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" plugin install woocommerce-payments
+          php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" plugin install woocommerce --activate
           php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" option update _wcpay_feature_subscriptions 1
-          php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" plugin activate woocommerce-payments
+          bash tests/activate-fixture-plugin.sh "$wp_path" woocommerce-payments/woocommerce-payments.php
           # The first WCPay migration can reset this feature on an empty store.
           php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" option update _wcpay_feature_subscriptions 1
           php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" option update woocommerce_custom_orders_table_enabled no
           mkdir -p "$wp_path/wp-content/plugins"
           ln -s "$GITHUB_WORKSPACE" "$wp_path/wp-content/plugins/roxy-suite"
           php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" eval '$flags = array_fill_keys(["arcade","sub_check","will_call","show_tickets","requested_showings","event_booking","grosses","inventory","social_publisher"], false); $flags["sub_check"] = true; update_option("roxy_suite_modules", $flags);'
-          php "$RUNNER_TEMP/wp-cli.phar" --path="$wp_path" plugin activate roxy-suite/roxy-suite.php
+          bash tests/activate-fixture-plugin.sh "$wp_path" roxy-suite/roxy-suite.php
           echo "ARCADE_WP_PATH=$wp_path" >> "$GITHUB_ENV"
       - name: Verify WooCommerce Subscriptions core initialized
         shell: bash

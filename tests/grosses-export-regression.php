@@ -1,6 +1,10 @@
 <?php
 namespace RoxyGrosses {
   class Store {
+    public static function live_financial_split(array $row): array {
+      return ['roxy_share_percent'=>50,'roxy_ticket_share'=>6.17,'performer_ticket_share'=>6.17,
+        'transfer_to_roxy'=>0,'roxy_net'=>8.67,'performer_net'=>6.17];
+    }
     public static function iterate_dataset(string $dataset, array $filters = []): \Generator {
       if ($dataset !== ($GLOBALS['export_dataset'] === 'unknown' ? 'movies' : $GLOBALS['export_dataset'])) throw new \RuntimeException('Wrong dataset');
       if (!$GLOBALS['export_authorized']) throw new \RuntimeException('Missing permission');
@@ -43,7 +47,7 @@ namespace {
   }
   $root = $argv[1] ?? dirname(__DIR__);
   function export_assert($ok, $label) { if (!$ok) throw new \RuntimeException($label); echo "PASS: $label\n"; }
-  foreach (['movies' => 12, 'live' => 10, 'rentals' => 9, 'legacy' => 11, 'unknown' => 12] as $dataset => $columns) {
+  foreach (['movies' => 12, 'live' => 16, 'rentals' => 9, 'legacy' => 11, 'unknown' => 12] as $dataset => $columns) {
     $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' child success ' . escapeshellarg($dataset) . ' ' . escapeshellarg($root);
     $csv = shell_exec($command);
     $stream = fopen('php://temp', 'w+'); fwrite($stream, $csv); rewind($stream);
@@ -52,6 +56,7 @@ namespace {
     fclose($stream);
     export_assert(count($header) === $columns && $count === 5001 && count($first) === $columns && count($last) === $columns, "$dataset: actual handler exports 5,001 complete CSV rows with original columns");
     export_assert(in_array('$2.50', $first, true) && in_array('$2.50', $last, true), "$dataset: monetary formatting preserved");
+    if ($dataset === 'live') export_assert(array_slice($first,9,6) === ['50.00%','$6.17','$6.17','$0.00','$8.67','$6.17'], 'live settlement amounts and percentages preserved');
     if ($dataset === 'rentals') export_assert($first[8] === "Line one\nLine two", 'rental multiline notes round-trip');
     if ($dataset === 'movies') export_assert($first[1] === 'Movie, "1"' && $last[1] === 'Movie, "5001"', 'movie comma/quote escaping round-trips');
   }

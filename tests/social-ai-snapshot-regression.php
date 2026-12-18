@@ -13,6 +13,7 @@ namespace RoxySocial {
         }
     }
     final class Campaigns {
+        public static function movie_ticket_footer(array $shows): string { return $shows[0]['line']."\nhttps://fixture.test/tickets/"; }
         public static function maybe_auto_approve($id){$GLOBALS['approvals']++;}
         public static function verified_showtimes($draft){return [['id'=>1,'title'=>'Fixture movie','timestamp'=>1791599400,'line'=>'Fri, Oct 9, 2026 at 7:30 PM']];}
     }
@@ -27,7 +28,7 @@ namespace {
     function strip_shortcodes($v){return $v;}
     function remove_accents($v){return $v;}
     function set_transient(...$args){return true;}
-    function get_transient(...$args){return false;}
+    function get_transient($key){return str_starts_with($key,'roxy_social_studio_') ? '' : false;}
     function get_option($key,$fallback=false){return ['roxy_social_ai_enabled'=>true,'roxy_social_ai_endpoint'=>'https://fixture.invalid','roxy_social_ai_model'=>'fixture-model'][$key]??$fallback;}
     function untrailingslashit($s){return rtrim($s,'/');}
     function esc_url_raw($s){return $s;}

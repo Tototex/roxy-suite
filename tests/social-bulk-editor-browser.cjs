@@ -35,8 +35,9 @@ function assert(ok, message) { if (!ok) throw new Error(message); }
         await page.waitForURL('**&updated=1');
         assert(requests.length===2 && requests[0].id==='1' && requests[1].id==='2','Unchanged row submitted or edits missing');
         assert(new URL(page.url()).searchParams.get('status')==='approved','Selected tab lost');
-        const action = await page.locator('a[href*="roxy_social_status"]').first().getAttribute('href');
-        assert(new URL(action).searchParams.get('return_status')==='approved','Action lost selected tab');
+        const form = page.locator('#roxy-social-draft-1');
+        assert(await form.locator('[name="action"]').inputValue()==='roxy_social_update_draft','Wrong draft action');
+        assert(await form.locator('[name="return_status"]').inputValue()==='approved','Action lost selected tab');
         requests=[]; failFirst=true;
         await page.locator('[form="roxy-social-draft-1"][name="post_text"]').fill('Keep unsaved edit');
         await page.locator('[form="roxy-social-draft-2"][name="post_text"]').fill('Save this one');

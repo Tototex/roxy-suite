@@ -14,7 +14,11 @@ class_alias(BookingHistoryReadWpError::class, 'WP_Error');
 function is_wp_error($value): bool { return $value instanceof WP_Error; }
 function sanitize_email($email): string { return filter_var((string) $email, FILTER_SANITIZE_EMAIL); }
 function is_user_logged_in(): bool { return true; }
-function wp_get_current_user() { return (object) ['user_email' => 'customer@example.test']; }
+final class WP_User {
+    public int $ID = 42;
+    public string $user_email = 'customer@example.test';
+}
+function wp_get_current_user(): WP_User { return new WP_User(); }
 function get_current_user_id(): int { return 42; }
 function esc_html($value): string { return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8'); }
 function roxy_fixture_eb_table_bookings(): string { return 'fixture_bookings'; }

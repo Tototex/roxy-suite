@@ -22,7 +22,6 @@ namespace {
     function untrailingslashit($v) { return rtrim($v,'/'); }
     function sanitize_text_field($v) { return $v; }
     function wp_parse_url($v,$p) { return parse_url($v,$p); }
-    function home_url($v) { return 'https://newportroxy.com'.$v; }
     function wp_remote_post($url,$args) { global $chat,$request,$onChat; $request=json_decode($args['body'],true); if ($onChat) $onChat(); return ['body'=>$chat]; }
     $draft=['id'=>20,'campaign_key'=>'heart-of-the-beast-20261009','status'=>'draft','ai_status'=>'pending','scheduled_for'=>'2026-10-11 10:00:00','showing_ids'=>'3','post_text'=>'Today at the Roxy','last_error'=>''];
     $fixture_posts[3]->post_excerpt=str_repeat('A survival film about a veteran and his dog. ',4);

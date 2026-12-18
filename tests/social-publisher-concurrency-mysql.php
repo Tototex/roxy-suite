@@ -16,6 +16,7 @@ namespace RoxySocial {
 namespace {
     global $wpdb;
     $root = $args[0] ?? dirname(__DIR__);
+    require_once $root . '/includes/modules/social-publisher/includes/class-roxy-social-campaigns.php';
     $store_source = file_get_contents($root . '/includes/modules/social-publisher/includes/class-roxy-social-store.php');
     $publisher_source = file_get_contents($root . '/includes/modules/social-publisher/includes/class-roxy-social-publisher.php');
     if (!is_string($store_source) || !is_string($publisher_source)) throw new RuntimeException('Could not read the Social source files.');
@@ -56,7 +57,7 @@ namespace {
         $wpdb->insert($fixture_table, [
             'campaign_key' => 'publisher-race-fixture',
             'post_key' => 'publisher-race-' . bin2hex(random_bytes(4)),
-            'showing_ids' => '[]',
+            'showing_ids' => '',
             'platform' => 'facebook',
             'scheduled_for' => current_time('mysql'),
             'status' => 'approved',

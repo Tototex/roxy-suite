@@ -36,6 +36,7 @@ namespace {
     function esc_url_raw($s){return $s;}
     function untrailingslashit($s){return rtrim($s,'/');}
     function home_url($path){return 'https://fixture.test'.$path;}
+    function get_transient($key){return str_starts_with($key,'roxy_social_studio_') ? '' : false;}
     function get_option($key,$fallback=false){return ['roxy_social_ai_enabled'=>true,'roxy_social_ai_endpoint'=>'https://fixture.invalid','roxy_social_ai_model'=>'fixture','roxy_social_auto_approve'=>$GLOBALS['auto_approve']??false][$key]??$fallback;}
     function wp_parse_url($s,$component){return parse_url($s,$component);}
     function wp_json_encode($v){return json_encode($v);}
