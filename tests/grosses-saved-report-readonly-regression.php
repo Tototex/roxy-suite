@@ -4,7 +4,10 @@ namespace RoxyGrosses {
   final class Settings {
     public static function email_list(): array { return ['fixture@example.invalid']; }
     public static function admin_email(): string { return 'admin@example.invalid'; }
-    public static function get($key, $default = '') { return $key === 'admin_email' ? 'admin@example.invalid' : $default; }
+    public static function get($key, $default = '') {
+      if ($key === 'email_subject' || $key === 'email_body') return '220 admissions including 7 free tickets';
+      return $key === 'admin_email' ? 'admin@example.invalid' : $default;
+    }
     public static function get_report_timezone(): string { return 'UTC'; }
     public static function set_status(array $status): void { $GLOBALS['fixture_status'] = $status; }
   }
@@ -48,7 +51,13 @@ namespace {
   function post_type_exists($type): bool { return false; }
   function get_option($key, $default = false) { return $default; }
   function wp_date($format, $timestamp = null, $timezone = null): string { return '2026-10-05 12:00:00'; }
+  function add_filter($hook, $fn, $priority, $args) { $GLOBALS['guard'][$hook] = $fn; }
+  function remove_filter($hook, $fn, $priority) { unset($GLOBALS['guard'][$hook]); }
   function wp_mail($to, $subject, $body, $headers = [], $attachments = []) {
+    if (isset($GLOBALS['guard']['pre_wp_mail'])) {
+      $message = $body . ($GLOBALS['tamper'] ?? '');
+      if ($GLOBALS['guard']['pre_wp_mail'](null, compact('subject','message','attachments')) === false) return false;
+    }
     $attachment_text = '';
     foreach ($attachments as $attachment) {
       if (is_readable($attachment)) $attachment_text .= file_get_contents($attachment);
@@ -116,5 +125,30 @@ namespace {
   saved_report_assert(!$projection->invoke(null, [$snapshot_row], $snapshot_summary, [$refunded_row], $refunded_summary), 'later Square refund quantity and gross changes make the saved draft stale');
   saved_report_assert(!$projection->invoke(null, [['invalid-row']], $snapshot_summary, [], $snapshot_summary), 'malformed saved draft rows fail the freshness comparison closed');
 
+  $rows = [];
+  foreach ([[125,35,2,1,1790],[44,7,0,6,584],[0,0,0,9,0]] as $i=>[$g,$d,$group,$free,$gross]) {
+    $rows[] = ['report_date'=>'2026-12-'.(18+$i),'show_time'=>'7:30 PM','film_title'=>$i===2?'Excluded screening':'Fixture',
+      'general_qty'=>$g,'discount_qty'=>$d,'group_qty'=>$group,'live_qty'=>$free,'total_tickets'=>$g+$d+$group+$free,'gross_total'=>$gross];
+  }
+  $projected = \RoxyGrosses\Reporter::studio_rows($rows);
+  saved_report_assert(array_column($projected,'total_tickets') === [162,51] && !isset($projected[0]['live_qty']), 'studio preview excludes attendance and screenings without paid tickets');
+  $zero = array_replace($rows[2], ['refund_adjusted'=>true]);
+  saved_report_assert(\RoxyGrosses\Reporter::studio_rows([$zero])[0]['total_tickets'] === 0, 'zero-paid refund corrections survive');
+  \RoxyGrosses\Store::$snapshot = ['status'=>'emailed','report_end_date'=>'2026-12-19','rows'=>$rows,'summary'=>['total_tickets'=>220,'paid_tickets'=>220]];
+  $send = static fn()=>\RoxyGrosses\Reporter::send_saved_report(41,'2bb11111-1111-4111-8111-111111111111',true);
+  $GLOBALS['fixture_mail'] = [];
+  $result = $send();
+  $mail = $GLOBALS['fixture_mail'][0] ?? [];
+  saved_report_assert(!empty($result['success']) && str_contains($mail['body'],'Total 162') && str_contains($mail['body'],'Total 51')
+    && str_contains($mail['attachment'], '169,42,2,213,$2374.00'), 'legacy resend derives each paid total and aggregate from the paid categories');
+  saved_report_assert(!preg_match('/free|attendance|220 admissions|Excluded screening/i',json_encode($mail)), 'templates and mixed totals cannot disclose attendance');
+  $GLOBALS['tamper'] = ' plus seven free tickets';
+  $result = $send();
+  saved_report_assert(empty($result['success']) && empty($GLOBALS['guard']) && count(array_filter($GLOBALS['fixture_mail'],static fn($m)=>$m['attachment']!==''))===1, 'modified message blocked and send guard removed');
+  unset($GLOBALS['tamper']);
+  \RoxyGrosses\Store::$snapshot['rows'] = [$rows[2]];
+  $GLOBALS['fixture_mail'] = [];
+  $result = $send();
+  saved_report_assert(empty($result['success']) && !$GLOBALS['fixture_mail'], 'no studio email for an attendance-only report');
   echo $GLOBALS['fixture_checks'] . " saved-report read-only checks passed; all mail is intercepted locally.\n";
 }

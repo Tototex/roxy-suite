@@ -55,6 +55,7 @@ namespace {
   $GLOBALS['refund_fixture_today'] = '2039-04-07';
   function wp_date($format, $timestamp = null, $timezone = null) { return $GLOBALS['refund_fixture_today']; }
   function wp_mail(...$args): bool { $GLOBALS['roxy_fixture_mail_calls']++; return true; }
+  function get_option($key, $default = false) { return $GLOBALS['fixture_options'][$key] ?? $default; }
 
   $checks = 0;
   $failures = [];
@@ -177,6 +178,38 @@ namespace {
   $ambiguous = [$showing(701, 'Film One', '2039-04-07 19:00:00'), $showing(702, 'Film Two', '2039-04-07 20:00:00')];
   $throws(static fn() => $invoke($date, $ambiguous, new \RoxyGrosses\RefundSnapshot()), 'refund whose order time matches multiple showings fails closed');
   $assert(\RoxyGrosses\Store::$flag_calls === [] && $GLOBALS['roxy_fixture_mail_calls'] === 0, 'ambiguous allocation aborts before review flagging or email');
+
+  $late = $ticket_order('batch', '2039-04-07T21:05:58-07:00', 'adults', 24, 0);
+  $late['line_items'][0]['name'] = 'Prepaid - General';
+  $late['line_items'][] = ['uid'=>'kids','name'=>'Tickets','variation_name'=>'Prepaid - Discount','quantity'=>'3'];
+  $single = [$showing(703, 'Single Film', '2039-04-07 19:30:00')];
+  $reconcile([$late], [$late]);
+  $batch = $invoke($date, $single);
+  $assert($batch[0]['total_tickets'] === 27 && $batch[0]['gross_total'] === 312.0, 'late prepaid batch counted once at nominal prices');
+  $key = 'roxy_grosses_prepaid_corrections';
+  $GLOBALS['fixture_options'][$key][$date][703]['discount'] = ['original'=>3,'approved'=>1];
+  $reconcile([$late, $discount_sale], [$late, $discount_sale]);
+  foreach ([1,2] as $pass) {
+    $fixed = $invoke($date, $single)[0];
+    $assert($fixed['general_qty'] === 24 && $fixed['discount_qty'] === 2 && $fixed['total_tickets'] === 26
+      && $fixed['gross_total'] === 304.0 && $fixed['discount_gross'] === 16.0, "pass $pass corrects only prepaids and preserves door tickets");
+  }
+  $GLOBALS['fixture_options'][$key][$date][703]['discount']['original'] = 4;
+  $throws(static fn() => $invoke($date, $single), 'changed Square prepaid count requires fresh review');
+  unset($GLOBALS['fixture_options'][$key]);
+  foreach (['door','too late','multiple','missing'] as $case) {
+    $bad = $late;
+    if ($case === 'door') $bad['line_items'][0]['name'] = 'General';
+    if ($case === 'too late') $bad['closed_at'] = '2039-04-07T22:30:01-07:00';
+    if ($case === 'missing') unset($bad['closed_at']);
+    $reconcile([$bad], [$bad]);
+    try {
+      $invoke($date, $case === 'multiple' ? array_merge($single, [$showing(704,'Matinee','2039-04-07 14:30:00')]) : $single);
+      $assert(false, "unmatched $case must stop the report");
+    } catch (\RuntimeException $e) {
+      $assert(str_contains($e->getMessage(), "Unmatched Square tickets on $date: 24 general"), "actionable $case ticket warning");
+    }
+  }
 
   // A flagged saved snapshot is refused before any email or Store mutation.
   \RoxyGrosses\Store::$saved_report = ['id' => 999, 'report_end_date' => $date, 'status' => 'emailed',

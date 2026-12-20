@@ -384,6 +384,7 @@ class Reporter {
   private static function send_report_locked(string $report_date, string $mode, string $send_request_id = ''): array {
     try {
       $reports = self::build_reports($report_date);
+      $reports = self::studio_rows($reports);
       if (in_array($mode, ['scheduled', 'scheduled-provisional'], true)) {
         foreach ($reports as $row) {
           if (isset(self::$refund_review_dates[$row['report_date'] ?? ''])) throw new \RuntimeException('A later Square refund changed an already-emailed sale day. Review a fresh draft; it was not automatically resent.');
@@ -785,7 +786,7 @@ class Reporter {
 
       $movie_paid_rows = 0;
       foreach ($movie_rows as $row) {
-        if ((int) ($row['total_tickets'] ?? 0) > 0) {
+        if (self::paid_count($row) > 0) {
           $movie_paid_rows++;
         }
       }
@@ -834,7 +835,9 @@ class Reporter {
       ];
     } catch (\Throwable $e) {
       Store::insert_log('sync_tables', $mode, null, $report_date, false, $e->getMessage());
-      if ($mode !== 'closed-day-refresh') self::notify_admin_failure('Grosses automatic sync failed', $report_date, $mode, $e->getMessage());
+      if ($mode !== 'closed-day-refresh' || str_starts_with($e->getMessage(), 'Unmatched Square tickets')) {
+        self::notify_admin_failure('Grosses automatic sync failed', $report_date, $mode, $e->getMessage());
+      }
       return [
         'success' => false,
         'message' => $e->getMessage(),
@@ -1228,6 +1231,7 @@ class Reporter {
   private static function save_report_draft_snapshot(string $report_date, string $mode): array {
     try {
       $reports = self::build_reports($report_date);
+      $reports = self::studio_rows($reports);
       $summary = self::summarize_reports($reports);
       if ((int) ($summary['total_tickets'] ?? 0) <= 0 && !self::contains_refund_correction($reports)) {
         throw new \RuntimeException('No matching Square ticket sales were found for that report date or its configured lookback window.');
@@ -1299,9 +1303,15 @@ class Reporter {
       ];
     }
 
+    $rows = self::studio_rows($rows);
+    if (!$rows) return ['success' => false, 'message' => 'No paid ticket rows or refund corrections to send.'];
+    if (isset($summary['gross_total']) && round((float) $summary['gross_total'], 2) !== round(array_sum(array_column($rows, 'gross_total')), 2)) {
+      return ['success'=>false, 'message'=>'Saved report gross does not match its paid rows. Review a fresh draft.'];
+    }
+    $summary = self::summarize_reports($rows);
     if (($saved['status'] ?? '') === 'draft') {
       try {
-        $current_rows = self::build_reports((string) ($saved['report_end_date'] ?? ''));
+        $current_rows = self::studio_rows(self::build_reports((string) ($saved['report_end_date'] ?? '')));
         $current_summary = self::summarize_reports($current_rows);
       } catch (\Throwable $error) {
         Store::insert_log('send_saved_report', 'saved-report', $report_id, (string) ($saved['report_end_date'] ?? ''), false, 'Draft freshness check failed; email was not attempted: ' . $error->getMessage());
@@ -1505,15 +1515,13 @@ class Reporter {
       throw new \RuntimeException('A Square live-ticket return could not be verified against its original ticket line. Review the return before relying on this P&L total.');
     }
 
+    $unmatched_live = [];
     foreach ($reconciliation['orders'] as $order) {
       $order_closed_at = self::order_closed_at($order);
-      if (!$order_closed_at) {
-        continue;
-      }
 
       foreach ((array) ($order['line_items'] ?? []) as $line_item) {
         $free_ticket = self::classify_ticket_variation($line_item) === 'live';
-        $event_id = $free_ticket ? self::free_admission_event($order_closed_at, $free_windows) : 0;
+        $event_id = $free_ticket && $order_closed_at ? self::free_admission_event($order_closed_at, $free_windows) : 0;
         if ($free_ticket ? !$event_id : (!$paid_showings || !self::is_live_door_line_item($line_item, $paid_showings))) {
           continue;
         }
@@ -1537,8 +1545,12 @@ class Reporter {
           $rows[$event_id]['total_tickets'] += $qty;
           continue;
         }
-        $showing_id = self::matching_showing_id_for_order_time($order_closed_at, $paid_showings);
+        $showing_id = $order_closed_at ? self::matching_showing_id_for_order_time($order_closed_at, $paid_showings) : 0;
         if ($showing_id <= 0 || !isset($rows[$showing_id])) {
+          // A shared label such as General may already belong to a movie.
+          if (!self::classify_ticket_variation($line_item)) {
+            $unmatched_live[] = self::unmatched_ticket_detail($order_closed_at, $qty, 'live admission');
+          }
           continue;
         }
 
@@ -1560,6 +1572,7 @@ class Reporter {
 
     }
 
+    self::check_unmatched_tickets($report_date, $unmatched_live);
     if ($include_concessions) {
       $allocation_rows = $rows;
       foreach (self::build_reports($report_date, true, null, false) as $movie_row) {
@@ -1630,6 +1643,8 @@ class Reporter {
     }
 
     $showing_prices = [];
+    // Lookback reports can include just one title from a multi-film day.
+    $day_movies = self::showings_for_date($report_date) ?: $showings;
     $free_windows = self::free_admission_windows(self::showings_for_date($report_date, 'live'));
     foreach ($orders as $order) {
       $closed = self::order_closed_at($order);
@@ -1637,16 +1652,22 @@ class Reporter {
         if (!isset($returned_lines[$order['id'] ?? ''][$line['uid'] ?? '']) || self::classify_ticket_variation($line) === '') continue;
         if ($closed && self::classify_ticket_variation($line) === 'live' && self::free_admission_event($closed, $free_windows)) continue;
         $candidates = [];
-        foreach ($showings as $showing) if ($closed && ($showing['start_at'] ?? null) instanceof \DateTimeImmutable && abs($closed->getTimestamp() - $showing['start_at']->getTimestamp()) <= 90 * 60) $candidates[] = (int) $showing['id'];
-        if (count($candidates) !== 1 || !isset($reports[$candidates[0]])) throw new \RuntimeException('A refunded Square ticket cannot be uniquely linked to its original showing. Review it manually; no report was sent.');
+        foreach ($day_movies as $showing) if ($closed && ($showing['start_at'] ?? null) instanceof \DateTimeImmutable && abs($closed->getTimestamp() - $showing['start_at']->getTimestamp()) <= 90 * 60) $candidates[] = (int) $showing['id'];
+        if (!$candidates && $closed) {
+          $late = self::movie_ticket_showing($closed, $day_movies, $line);
+          if ($late) $candidates[] = $late;
+        }
+        if (count($candidates) !== 1) throw new \RuntimeException('A refunded Square ticket cannot be uniquely linked to its original showing. Review it manually; no report was sent.');
+        if (!isset($reports[$candidates[0]])) continue;
         $id = $candidates[0];
         $reports[$id]['refund_adjusted'] = true;
         if (!isset($showing_prices[$id])) {
           $remaining_categories = [];
           foreach ($orders as $remaining_order) {
             $remaining_closed = self::order_closed_at($remaining_order);
-            if (!$remaining_closed || self::matching_showing_id_for_order_time($remaining_closed, $showings) !== $id) continue;
+            if (!$remaining_closed) continue;
             foreach (($remaining_order['line_items'] ?? []) as $remaining_line) {
+              if (self::movie_ticket_showing($remaining_closed, $day_movies, $remaining_line) !== $id) continue;
               $category = self::classify_ticket_variation($remaining_line);
               if ($category === 'live' && self::free_admission_event($remaining_closed, $free_windows)) continue;
               if ($category !== '' && (float) ($remaining_line['quantity'] ?? 0) > 0) $remaining_categories[$category] = true;
@@ -1661,15 +1682,13 @@ class Reporter {
       }
     }
 
+    $unmatched = [];
+    $prepaid = [];
     foreach ($orders as $order) {
       $order_closed_at = self::order_closed_at($order);
-      if (!$order_closed_at) {
-        continue;
-      }
-
       foreach ((array) ($order['line_items'] ?? []) as $line_item) {
         $category = self::classify_ticket_variation($line_item);
-        if ($category === 'live' && self::free_admission_event($order_closed_at, $free_windows)) continue;
+        if ($category === 'live' && $order_closed_at && self::free_admission_event($order_closed_at, $free_windows)) continue;
         if ($category === '') {
           continue;
         }
@@ -1679,11 +1698,18 @@ class Reporter {
           continue;
         }
 
-        $showing_id = self::matching_showing_id_for_order_time($order_closed_at, $showings);
-        if ($showing_id <= 0 || !isset($reports[$showing_id])) {
+        $showing_id = $order_closed_at ? self::movie_ticket_showing($order_closed_at, $day_movies, $line_item) : 0;
+        if (!$showing_id) {
+          $unmatched[] = self::unmatched_ticket_detail($order_closed_at, $qty, $category === 'live' ? 'free' : $category);
           continue;
         }
+        if (!isset($reports[$showing_id])) continue;
 
+        $label = trim((string) ($line_item['variation_name'] ?? ''));
+        if ($label === '') $label = trim((string) ($line_item['name'] ?? ''));
+        if (str_starts_with(strtolower($label), 'prepaid - ')) {
+          $prepaid[$showing_id][$category] = ($prepaid[$showing_id][$category] ?? 0) + $qty;
+        }
         $gross = $category === 'live' ? 0.0 : round($qty * (float) (($showing_prices[$showing_id] ?? $prices)[$category] ?? 0), 2);
         $reports[$showing_id][$category . '_qty'] += $qty;
         $reports[$showing_id][$category . '_gross'] += $gross;
@@ -1692,6 +1718,27 @@ class Reporter {
       }
     }
 
+    self::check_unmatched_tickets($report_date, $unmatched);
+    // Replay approved counts only against the reviewed prepaid baseline. Never
+    // change Square orders, door sales, concessions, or other showings.
+    $corrections = function_exists('get_option') ? get_option('roxy_grosses_prepaid_corrections', []) : [];
+    foreach ($reports as $id => &$row) {
+      foreach (($corrections[$report_date][$id] ?? []) as $category => $change) {
+        $original = $change['original'] ?? null;
+        $approved = $change['approved'] ?? null;
+        if (!in_array($category, ['general', 'discount'], true) || !is_int($original) || !is_int($approved)
+          || $approved < 0 || $approved >= $original || ($prepaid[$id][$category] ?? 0) !== $original) {
+          throw new \RuntimeException("Review the prepaid ticket correction for showing $id on $report_date. The Square counts or correction changed.");
+        }
+        $removed = $original - $approved;
+        $amount = round($removed * (float) (($showing_prices[$id] ?? $prices)[$category]), 2);
+        $row[$category . '_qty'] -= $removed;
+        $row[$category . '_gross'] -= $amount;
+        $row['total_tickets'] -= $removed;
+        $row['gross_total'] -= $amount;
+      }
+    }
+    unset($row);
     if ($include_concessions) {
       $allocation_reports = $reports;
       foreach (self::build_live_reports($report_date, true, false, $refund_snapshot) as $live_row) {
@@ -1923,6 +1970,30 @@ class Reporter {
       $grouped[$closed->setTimezone($timezone)->format('Y-m-d')][] = $order;
     }
     return $grouped;
+  }
+
+  private static function unmatched_ticket_detail(?\DateTimeImmutable $closed, int $qty, string $category): string {
+    $time = $closed ? $closed->setTimezone(new \DateTimeZone(Settings::get_report_timezone()))->format('g:i:s A') : 'missing time';
+    return "$qty $category at $time";
+  }
+
+  private static function check_unmatched_tickets(string $date, array $lines): void {
+    if (!$lines) return;
+    throw new \RuntimeException("Unmatched Square tickets on $date: " . implode(', ', $lines) . '. Review the Square entries and showtimes before refreshing. No report was sent.');
+  }
+
+  private static function movie_ticket_showing(\DateTimeImmutable $closed, array $movies, array $line): int {
+    $match = self::matching_showing_id_for_order_time($closed, $movies);
+    if ($match || count($movies) !== 1) return $match;
+    // Staff sometimes enter a batch of scanned prepaids near the end of the film.
+    $label = trim((string) ($line['variation_name'] ?? ''));
+    if ($label === '') $label = trim((string) ($line['name'] ?? ''));
+    if (!str_starts_with(strtolower($label), 'prepaid - ') ||
+        !in_array(self::classify_ticket_variation($line), ['general', 'discount'], true)) return 0;
+    $movie = reset($movies);
+    $start = $movie['start_at'] ?? null;
+    if (!$start instanceof \DateTimeImmutable || $closed <= $start || $closed > $start->modify('+180 minutes')) return 0;
+    return (int) $movie['id'];
   }
 
   private static function matching_showing_id_for_order_time(\DateTimeImmutable $order_closed_at, array $showings): int {
@@ -2906,6 +2977,28 @@ class Reporter {
     ];
   }
 
+  private static function paid_count(array $row): int {
+    return max(0, (int) ($row['general_qty'] ?? 0))
+      + max(0, (int) ($row['discount_qty'] ?? 0))
+      + max(0, (int) ($row['group_qty'] ?? 0));
+  }
+
+  /** Studio snapshots are independent of internal attendance, including on legacy resends. */
+  public static function studio_rows(array $reports): array {
+    $allowed = array_flip(['report_date','showing_id','show_time','theater_name','film_title',
+      'general_qty','discount_qty','group_qty','general_gross','discount_gross','group_gross',
+      'total_tickets','gross_total','refund_adjusted','concessions_total','source_type']);
+    $rows = [];
+    foreach ($reports as $row) {
+      $paid = self::paid_count($row);
+      if (!$paid && empty($row['refund_adjusted'])) continue;
+      $row = array_intersect_key($row, $allowed);
+      $row['total_tickets'] = $paid;
+      $rows[] = $row;
+    }
+    return $rows;
+  }
+
   private static function summarize_reports(array $reports): array {
     $summary = [
       'report_date' => $reports ? (string) $reports[count($reports) - 1]['report_date'] : '',
@@ -2915,9 +3008,7 @@ class Reporter {
     ];
 
     foreach ($reports as $report) {
-      $paid_tickets = max(0, (int) ($report['general_qty'] ?? 0))
-        + max(0, (int) ($report['discount_qty'] ?? 0))
-        + max(0, (int) ($report['group_qty'] ?? 0));
+      $paid_tickets = self::paid_count($report);
       $summary['gross_total'] += (float) ($report['gross_total'] ?? 0);
       $summary['total_tickets'] += (int) ($report['total_tickets'] ?? 0);
       $summary['paid_tickets'] += $paid_tickets;
@@ -2955,6 +3046,9 @@ class Reporter {
   }
 
   private static function send_email(array $reports, array $summary, string $mode = 'scheduled', ?string $send_key = null, string $kind = 'daily-grosses', int $source_id = 0, ?string $report_date = null, string $send_request_id = ''): array {
+    $reports = self::studio_rows($reports);
+    if (!$reports) return ['success'=>false, 'message'=>'No paid ticket rows or refund corrections to send.'];
+    $summary = self::summarize_reports($reports);
     $attachment = self::write_csv($reports);
     try {
       $is_test_send = $mode === 'manual-test';
@@ -2970,40 +3064,24 @@ class Reporter {
       $recipient_error = self::grosses_recipient_safety_error($to);
       if ($recipient_error !== '') return ['success' => false, 'message' => $recipient_error];
 
-      $subject = self::expand_tokens((string) Settings::get('email_subject', ''), $summary);
-      // Existing saved templates may still carry the provisional prefix that
-      // used to be added to scheduled reports. It is internal scheduling state,
-      // not part of the manager-facing report subject.
-      $subject = preg_replace('/^\s*\[PROVISIONAL\b[^\]]*\]\s*/iu', '', $subject) ?? $subject;
-      if ($is_test_send) {
-        $subject = '[TEST] ' . $subject;
-      }
-      $body = self::expand_tokens((string) Settings::get('email_body', ''), $summary);
-      // Older saved email templates may still contain the former generated footer
-      // and theater signature. Remove those from the intro before rebuilding the
-      // requested consistent report/footer/signature layout below.
-      $body_lines = preg_split('/\r\n|\r|\n/', $body) ?: [];
+      // No free-form studio templates, including on filtered settings and resends.
+      $date = $summary['report_date'];
+      $subject = ($is_test_send ? '[TEST] ' : '') . "Roxy grosses for $date";
+      $body = "Attached is the grosses report for $date.";
       $theater_name = trim((string) Settings::get('theater_name', 'Newport Roxy Theater'));
-      $body_lines = array_values(array_filter($body_lines, static function ($line) use ($theater_name): bool {
-        $line = trim((string) $line);
-        return $line !== ''
-          && stripos($line, 'Generated automatically by the Roxy Grosses plugin.') === false
-          && stripos($line, 'PROVISIONAL GROSSES:') !== 0
-          && stripos($line, '[PROVISIONAL') !== 0
-          && $line !== $theater_name
-          && $line !== 'Newport Roxy Theater'
-          && $line !== '120 S Washington Ave, Newport, WA 99156'
-          && $line !== '509-447-4125';
-      }));
-      $body = implode("\n", $body_lines);
+      foreach ($reports as $report) {
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/D', (string) ($report['report_date'] ?? ''))
+          || preg_match('/[\r\n]|\b(?:free|complimentary|comped|comps?|attendance|admissions?)\b/i', $theater_name . ' ' . ($report['theater_name'] ?? ''))
+          || preg_match('/\b(?:free|complimentary|comped)\s+(?:tickets?|admissions?|seats?)\b|\b(?:attendance|admissions?|comps?)\s*[:=]?\s*\d|\b\d+\s+(?:free|comps?|complimentary)\b/i', ($report['film_title'] ?? '') . ' ' . ($report['show_time'] ?? ''))) {
+          return ['success'=>false, 'message'=>'Review the studio report labels before sending.'];
+        }
+      }
       if ($is_test_send) {
         $body = "This is a test grosses email sent only to the configured admin alert address.\n\n" . $body;
       }
       $body .= "\n\nReport rows\n";
         foreach ($reports as $report) {
-          $paid_tickets = max(0, (int) ($report['general_qty'] ?? 0))
-            + max(0, (int) ($report['discount_qty'] ?? 0))
-            + max(0, (int) ($report['group_qty'] ?? 0));
+          $paid_tickets = self::paid_count($report);
           $body .= sprintf(
             "%s %s | %s | General %d | Discount %d | Group %d | Total %d | Gross $%s\n",
             $report['report_date'],
@@ -3049,8 +3127,21 @@ class Reporter {
           : ['success' => false, 'message' => 'A prior send attempt is ' . $state . '. It was not sent again; review the outbox/logs before taking action.'];
       }
 
+      // Reject edits by wp_mail filters after the reviewed payload was prepared.
+      $digest = hash_file('sha256', $attachment);
+      $guard = static function ($result, $mail) use ($subject, $body, $attachment, $digest) {
+        if (($mail['subject'] ?? '') !== $subject || ($mail['message'] ?? '') !== $body
+          || ($mail['attachments'] ?? []) !== [$attachment] || !$digest
+          || !is_file($attachment) || hash_file('sha256', $attachment) !== $digest) return false;
+        return $result;
+      };
       try {
-        $sent = wp_mail($to, $subject, $body, ['Content-Type: text/plain; charset=UTF-8'], [$attachment]);
+        if (function_exists('add_filter')) add_filter('pre_wp_mail', $guard, PHP_INT_MAX, 2);
+        try {
+          $sent = wp_mail($to, $subject, $body, ['Content-Type: text/plain; charset=UTF-8'], [$attachment]);
+        } finally {
+          if (function_exists('remove_filter')) remove_filter('pre_wp_mail', $guard, PHP_INT_MAX);
+        }
       } catch (\Throwable $error) {
         $recorded = EmailOutbox::finish((int) $claim['id'], 'uncertain', 'wp_mail threw: ' . substr($error->getMessage(), 0, 1500));
         return ['success' => false, 'message' => $recorded
@@ -3256,16 +3347,9 @@ class Reporter {
     }
   }
 
-  private static function expand_tokens(string $template, array $summary): string {
-      return strtr($template, [
-        '{report_date}' => (string) ($summary['report_date'] ?? ''),
-        '{theater_name}' => (string) Settings::get('theater_name', 'Newport Roxy Theater'),
-        '{gross_total}' => number_format((float) ($summary['gross_total'] ?? 0), 2),
-        '{ticket_total}' => number_format((int) ($summary['paid_tickets'] ?? $summary['total_tickets'] ?? 0)),
-      ]);
-    }
 
   private static function write_csv(array $reports): string {
+    $reports = self::studio_rows($reports);
     $latest_date = $reports ? (string) $reports[count($reports) - 1]['report_date'] : wp_date('Y-m-d');
     return self::write_private_csv('grosses-' . $latest_date . '.csv', static function ($handle) use ($reports): void {
 

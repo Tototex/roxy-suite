@@ -2,6 +2,14 @@
 
 Read this file before changing or deploying the Newport Roxy WordPress site.
 
+## Studio grosses are paid tickets only
+
+Count General, Discount and Group tickets only. Never disclose free or complimentary tickets, their existence, or combined attendance in studio reports, previews, subject lines, email bodies, summaries, attachments, corrections or resends. This applies to manual messages as well as automated sends. Never add an explanation of the difference.
+
+Use the Grosses studio report. Check each paid count against the three categories, verify the gross and inspect the attachment before sending. Keep internal attendance and operational exports separate. Stop and reconcile discrepancies before sending. Never override the studio mail format to add commentary.
+
+Keep durable business rules in the JarvisKnowledge Obsidian vault under “Newport Roxy Theater”. Mirror website-critical rules here so they are available in every checkout. Keep credentials and customer data out of business notes.
+
 ## Project
 
 - Local repository: `C:\Users\joker\Documents\GitHub\roxy-suite`

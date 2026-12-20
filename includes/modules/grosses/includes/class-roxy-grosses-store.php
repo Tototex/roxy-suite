@@ -1283,19 +1283,38 @@ class Store {
   }
 
   public static function get_saved_report(int $report_id): ?array {
-    return self::get_report($report_id);
+    $report = self::get_report($report_id);
+    if (!$report) return null;
+    // Leave the original audit record intact. Older snapshots used attendance.
+    $report['rows'] = Reporter::studio_rows($report['rows']);
+    $paid = array_sum(array_column($report['rows'], 'total_tickets'));
+    $report['summary_tickets'] = $report['summary']['paid_tickets'] = $report['summary']['total_tickets'] = $paid;
+    $report['row_count'] = count($report['rows']);
+    unset($report['payload_json']);
+    return $report;
   }
 
   public static function list_reports(int $limit = 50): array {
     global $wpdb;
     $rows = $wpdb->get_results($wpdb->prepare(
-      'SELECT id, created_at, report_end_date, lookback_days, mode, status, summary_gross, summary_tickets, row_count, emailed_at
+      'SELECT id, created_at, report_end_date, lookback_days, mode, status, summary_gross, summary_tickets, row_count, emailed_at, payload_json
        FROM ' . self::table_name() . ' ORDER BY report_end_date DESC, id DESC LIMIT %d',
       max(1, min(200, $limit))
     ), ARRAY_A);
     if (!is_array($rows)) return [];
     $reviews = self::refund_reviews(array_column($rows, 'id'));
-    foreach ($rows as &$row) $row['refund_review'] = $reviews[(int) $row['id']] ?? [];
+    foreach ($rows as &$row) {
+      $row['refund_review'] = $reviews[(int) $row['id']] ?? [];
+      $payload = json_decode((string) $row['payload_json'], true);
+      unset($row['payload_json']);
+      $row['summary_tickets'] = 0;
+      $row['row_count'] = 0;
+      foreach (($payload['rows'] ?? []) as $item) {
+        $paid = self::studio_paid_count($item);
+        if ($paid || !empty($item['refund_adjusted'])) $row['row_count']++;
+        $row['summary_tickets'] += $paid;
+      }
+    }
     unset($row);
     return $rows;
   }
@@ -1474,14 +1493,18 @@ class Store {
     return $reviews;
   }
 
+  private static function studio_paid_count(array $row): int {
+    return max(0, (int) ($row['general_qty'] ?? 0)) + max(0, (int) ($row['discount_qty'] ?? 0)) + max(0, (int) ($row['group_qty'] ?? 0));
+  }
+
   private static function studio_report_projection(string $date, array $rows): array {
     $projection = [];
     foreach ($rows as $row) {
       if (!is_array($row)) throw new \RuntimeException('A saved studio report row is unreadable.');
       if (($row['report_date'] ?? '') !== $date) continue;
-      $tickets = (int) ($row['general_qty'] ?? 0) + (int) ($row['discount_qty'] ?? 0) + (int) ($row['group_qty'] ?? 0) + (int) ($row['live_qty'] ?? 0);
+      $tickets = self::studio_paid_count($row);
       if ($tickets <= 0) continue;
-      $projection[] = [(int) ($row['showing_id'] ?? 0), (string) ($row['show_time'] ?? ''), (string) ($row['film_title'] ?? $row['movie_title'] ?? ''), (int) ($row['general_qty'] ?? 0), (int) ($row['discount_qty'] ?? 0), (int) ($row['group_qty'] ?? 0), (int) ($row['live_qty'] ?? 0), (int) ($row['total_tickets'] ?? 0), number_format((float) ($row['gross_total'] ?? 0), 2, '.', ''), number_format((float) ($row['concessions_total'] ?? 0), 2, '.', '')];
+      $projection[] = [(int) ($row['showing_id'] ?? 0), (string) ($row['show_time'] ?? ''), (string) ($row['film_title'] ?? $row['movie_title'] ?? ''), (int) ($row['general_qty'] ?? 0), (int) ($row['discount_qty'] ?? 0), (int) ($row['group_qty'] ?? 0), $tickets, number_format((float) ($row['gross_total'] ?? 0), 2, '.', ''), number_format((float) ($row['concessions_total'] ?? 0), 2, '.', '')];
     }
     sort($projection);
     return $projection;
