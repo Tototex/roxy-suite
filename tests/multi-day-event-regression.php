@@ -268,12 +268,15 @@ try {
   $listing=\RoxyST\Frontend::shortcode_showings(['limit'=>500,'days'=>180,'request_showings_url'=>'']);
   $check(substr_count($listing,'PRIVATE MULTI EVENT FIXTURE')===1 && strpos($listing,'PRIVATE FILM A')===false,'regular showings list displays one event card and hides its individual screenings');
   $day_labels=[];
+  // The three fixture dates can straddle New Year's Day. In that case
+  // every date needs its own year instead of sharing one suffix.
+  $same_year = substr($starts[0], 0, 4) === substr($starts[count($starts)-1], 0, 4);
   foreach ($starts as $start) {
     $timestamp=\RoxyST\Eligibility::local_datetime_timestamp($start);
-    $day_labels[wp_date('Y-m-d',$timestamp)]=wp_date('D, M j',$timestamp);
+    $day_labels[wp_date('Y-m-d',$timestamp)]=wp_date($same_year ? 'D, M j' : 'D, M j, Y',$timestamp);
   }
   $day_labels=array_values($day_labels);
-  $day_labels[count($day_labels)-1].=', '.wp_date('Y',\RoxyST\Eligibility::local_datetime_timestamp($starts[0]));
+  if ($same_year) $day_labels[count($day_labels)-1].=', '.substr($starts[0], 0, 4);
   $check(strpos($listing,implode(' · ',$day_labels))!==false,'event card lists every distinct screening date');
 
   $cart_contents=[];
