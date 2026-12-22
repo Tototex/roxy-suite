@@ -1149,14 +1149,14 @@ class Workbook {
     return $path;
   }
 
-  private static function write_simple_xlsx(string $path, string $sheet_name, array $rows): void {
+  public static function write_simple_xlsx(string $path, string $sheet_name, array $rows): void {
     if (!class_exists('ZipArchive')) {
-      throw new \RuntimeException('ZipArchive is required to build the advertiser workbook.');
+      throw new \RuntimeException('ZipArchive is required to build this workbook.');
     }
 
     $zip = new \ZipArchive();
     if ($zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
-      throw new \RuntimeException('Unable to create the advertiser workbook file.');
+      throw new \RuntimeException('Unable to create the workbook file.');
     }
 
     $row_count = max(1, count($rows));
@@ -1172,12 +1172,14 @@ class Workbook {
     $zip->addFromString('docProps/app.xml', '<?xml version="1.0" encoding="UTF-8"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Roxy Grosses</Application><Sheets>1</Sheets></Properties>');
     $zip->addFromString('xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>');
     $zip->addFromString('xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="' . self::xml($sheet_name) . '" sheetId="1" r:id="rId1"/></sheets><calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/></workbook>');
-    $zip->addFromString('xl/worksheets/sheet1.xml', self::simple_sheet_xml($rows, $dimension));
-    $zip->close();
+    $zip->addFromString('xl/worksheets/sheet1.xml', self::simple_sheet_xml($rows, $dimension, $sheet_name === 'Live Grosses'));
+    if ($zip->numFiles !== 7 || !$zip->close()) throw new \RuntimeException('Unable to finish the workbook.');
   }
 
-  private static function simple_sheet_xml(array $rows, string $dimension): string {
-    $xml = '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:' . self::xml($dimension) . '"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData>';
+  private static function simple_sheet_xml(array $rows, string $dimension, bool $wide = false): string {
+    $xml = '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:' . self::xml($dimension) . '"/><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>';
+    if ($wide) $xml .= '<cols><col min="1" max="1" width="45" customWidth="1"/><col min="2" max="20" width="24" customWidth="1"/></cols>';
+    $xml .= '<sheetData>';
     foreach ($rows as $row_index => $row) {
       $r = $row_index + 1;
       $xml .= '<row r="' . $r . '">';

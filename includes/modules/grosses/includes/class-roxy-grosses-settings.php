@@ -987,7 +987,7 @@ class Settings {
     $default_advertiser_end = (new \DateTimeImmutable($default_advertiser_date . ' 00:00:00', $timezone))->modify('first day of last month')->format('Y-m');
     $default_advertiser_start = $default_advertiser_end;
     $live_rows = Store::list_live_entries([], 200, 0);
-    echo '<hr><h2>Email Tools</h2><p>Each email flow can send an admin-only test copy or the full production email to its saved recipient list.</p>';
+    echo '<hr><h2>Email Tools</h2><p>Choose a test copy or a live send. Live shows use one recipient per email.</p>';
     echo '<div style="display:flex; gap:24px; align-items:flex-start; flex-wrap:wrap;">';
 
     echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'" style="min-width:320px; padding:16px; background:#fff; border:1px solid #dcdcde; border-radius:4px;">';
@@ -1020,29 +1020,86 @@ class Settings {
     echo '</div>';
     echo '</form>';
 
-    echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'" style="min-width:380px; padding:16px; background:#fff; border:1px solid #dcdcde; border-radius:4px;">';
-    wp_nonce_field('roxy_grosses_send_live_email');
-    echo '<input type="hidden" name="action" value="roxy_grosses_send_live_email">';
-    echo '<input type="hidden" name="send_request_id" value="'.esc_attr(wp_generate_uuid4()).'">';
-    echo '<h3 style="margin-top:0;">Send Live Grosses Email</h3>';
-    echo '<input type="hidden" name="return_tab" value="settings">';
-    echo '<p>Select a live show row, then send either an admin-only test email or the full live grosses email to the saved live recipient list.</p>';
-    echo '<p><label for="roxy-grosses-live-email-show"><strong>Live show</strong></label><br><select id="roxy-grosses-live-email-show" name="live_entry_id" style="width:100%; max-width:420px;">';
-    echo '<option value="">Select a live show</option>';
-    foreach ($live_rows as $row) {
-      $label = trim((string) ($row['report_date'] ?? '') . ' ' . (string) ($row['show_time'] ?? '') . ' - ' . (string) ($row['show_title'] ?? ''));
-      $label .= ' | Tickets ' . number_format_i18n((int) ($row['total_tickets'] ?? 0)) . ' | Gross $' . number_format((float) ($row['gross_total'] ?? 0), 2);
-      echo '<option value="'.esc_attr((string) ($row['id'] ?? 0)).'">'.esc_html($label).'</option>';
-    }
-    echo '</select></p>';
-    echo '<p><label><input type="checkbox" name="include_concessions" value="1"> Include concession sales</label></p>';
-    echo '<div style="display:flex; gap:8px; flex-wrap:wrap;">';
-    submit_button('Send Test Email','secondary','test_send',false,['value'=>'1']);
-    submit_button('Send Live Grosses Email','primary','submit',false);
+    self::render_live_email_form($live_rows);
     echo '</div>';
-    echo '</form>';
+  }
 
-    echo '</div>';
+  private static function render_live_email_form(array $live_rows): void {
+    $saved = self::live_email_list();
+    $owner = Reporter::live_test_recipients()[0] ?? '';
+    $available = class_exists('ZipArchive');
+    ?>
+    <form id="roxy-live-mail" method="post" action="<?php echo esc_url(admin_url('admin-post.php')); ?>" style="flex:1 1 380px;max-width:620px;padding:16px;background:#fff;border:1px solid #dcdcde">
+      <?php wp_nonce_field('roxy_grosses_send_live_email'); ?>
+      <input type="hidden" name="action" value="roxy_grosses_send_live_email">
+      <input type="hidden" name="send_request_id" value="<?php echo esc_attr(wp_generate_uuid4()); ?>">
+      <h3 style="margin-top:0">Send Live Grosses Email</h3>
+      <fieldset>
+        <legend><strong>Saved shows (Pacific time)</strong></legend>
+        <div style="max-height:210px;overflow:auto;border:1px solid #ddd;padding:8px">
+          <?php foreach ($live_rows as $row) :
+            $start = Reporter::live_pacific_time($row);
+            $label = ($start ? $start->format('M j, Y g:i A') : 'Check saved time') . ' — ' . $row['show_title'] . ' · $' . number_format((float) $row['gross_total'], 2);
+            ?>
+            <label style="display:block;padding:5px">
+              <input type="checkbox" name="live_entry_ids[]" value="<?php echo (int) $row['id']; ?>" data-time="<?php echo $start ? $start->getTimestamp() : 0; ?>" <?php disabled(!$start); ?>>
+              <?php echo esc_html($label); ?>
+            </label>
+          <?php endforeach; ?>
+          <?php if (!$live_rows) echo 'No saved shows available.'; ?>
+        </div>
+      </fieldset>
+      <p><label><strong>Recipient for this email</strong><br>
+        <input style="width:100%" type="email" required name="live_recipient" list="roxy-live-recipients" placeholder="Select or enter one email address" value="<?php echo esc_attr(count($saved) === 1 ? $saved[0] : ''); ?>">
+      </label></p>
+      <datalist id="roxy-live-recipients">
+        <?php foreach ($saved as $email) echo '<option value="' . esc_attr($email) . '"></option>'; ?>
+      </datalist>
+      <p><label><input type="checkbox" name="include_concessions" value="1"> Include concession sales</label></p>
+      <div style="padding:12px;background:#f0f6fc" aria-live="polite">
+        <strong>Preview · One Excel attachment (.xlsx)</strong>
+        <div id="roxy-live-selection" style="white-space:pre-line"></div>
+        <p>Test only to <strong><?php echo esc_html($owner ?: 'unavailable — verify admin alert address'); ?></strong></p>
+        <div id="roxy-live-destination"></div>
+      </div>
+      <?php if (!$available) echo '<p>Cannot send. Enable PHP ZipArchive to generate Excel files.</p>'; ?>
+      <noscript>Enable JavaScript to preview and send.</noscript>
+      <p>
+        <button class="button" type="submit" name="test_send" value="1" formnovalidate disabled>Send Test Email</button>
+        <button class="button button-primary" type="submit" name="send_live" value="1" disabled>Send Live Grosses Email</button>
+      </p>
+    </form>
+    <script>
+    (() => {
+      const form = document.getElementById('roxy-live-mail');
+      const fields = form.elements;
+      const available = <?php echo $available ? 'true' : 'false'; ?>;
+      const verified = <?php echo $owner ? 'true' : 'false'; ?>;
+      function preview() {
+        const shows = Array.from(form.querySelectorAll('[data-time]:checked')).sort((a,b) => a.dataset.time - b.dataset.time);
+        const ready = available && shows.length > 0;
+        const valid = fields.live_recipient.validity.valid;
+        form.querySelector('#roxy-live-selection').textContent = [
+          fields.include_concessions.checked ? 'Includes concessions' : 'Tickets only',
+          shows.length ? shows.length + ' selected (Pacific time)' : 'Select one or more shows.',
+          ...shows.map(input => input.parentElement.textContent.trim())
+        ].join('\n');
+        form.querySelector('#roxy-live-destination').textContent = valid
+          ? 'Live email to ' + fields.live_recipient.value : 'Choose one recipient for a live email.';
+        fields.test_send.disabled = !ready || !verified;
+        fields.send_live.disabled = !ready || !valid;
+      }
+      form.addEventListener('input', preview);
+      form.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target === fields.live_recipient) e.preventDefault(); });
+      form.addEventListener('submit', e => {
+        if (!e.submitter || form.dataset.sending) { e.preventDefault(); return; }
+        form.dataset.sending = 'yes';
+      });
+      window.addEventListener('pageshow', () => { delete form.dataset.sending; preview(); });
+      preview();
+    })();
+    </script>
+    <?php
   }
 
   private static function render_documentation_panel(): void {

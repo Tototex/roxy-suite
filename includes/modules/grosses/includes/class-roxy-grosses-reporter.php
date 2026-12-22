@@ -104,26 +104,65 @@ class Reporter {
 
     check_admin_referer('roxy_grosses_send_live_email');
 
-    $entry_id = isset($_POST['live_entry_id']) ? max(0, (int) $_POST['live_entry_id']) : 0;
-    $mode = !empty($_POST['test_send']) ? 'manual-live-test' : 'manual-live-email';
-    $recipients = $mode === 'manual-live-test' ? self::test_email_list() : Settings::live_email_list();
-    $include_concessions = !empty($_POST['include_concessions']);
-    $send_request_id = isset($_POST['send_request_id']) ? sanitize_text_field(wp_unslash((string) $_POST['send_request_id'])) : '';
-
-    if ($entry_id <= 0) {
-      self::redirect_with_notice('error', 'Choose a live show to email.', 'settings');
-    }
-    if (!$recipients) {
-      self::redirect_with_notice('error', $mode === 'manual-live-test' ? 'No admin alert email is configured for live grosses tests.' : 'No live grosses recipient emails are configured.', 'settings');
-    }
-
-    $row = Store::get_live_entry($entry_id);
-    if (!$row) {
-      self::redirect_with_notice('error', 'Could not find that live show row.', 'settings');
-    }
-
-    $result = self::send_live_grosses_email($row, $recipients, $include_concessions, $mode, $send_request_id);
+    $result = self::process_live_email(wp_unslash($_POST));
     self::redirect_with_notice($result['success'] ? 'success' : 'error', $result['message'], 'settings');
+  }
+
+  private static function process_live_email(array $input): array {
+    $test = isset($input['test_send']);
+    if ($test === isset($input['send_live'])) return ['success'=>false, 'message'=>'Choose either test or live delivery.'];
+    if ($test) {
+      $recipients = self::live_test_recipients();
+      if (!$recipients) return ['success'=>false, 'message'=>'Test blocked. Verify the Grosses admin alert address belongs to Jason.'];
+    } else {
+      $to = $input['live_recipient'] ?? '';
+      if (!is_string($to) || !is_email(trim($to)) || preg_match('/[\r\n,;]/', $to)) {
+        return ['success'=>false, 'message'=>'Enter one valid live report recipient.'];
+      }
+      $recipients = [trim($to)];
+    }
+
+    $ids = $input['live_entry_ids'] ?? [$input['live_entry_id'] ?? ''];
+    if (!is_array($ids) || !$ids || count($ids) > 200) {
+      return ['success'=>false, 'message'=>'Select between 1 and 200 saved live shows.'];
+    }
+    $rows = [];
+    $seen = [];
+    foreach ($ids as $id) {
+      if ((!is_string($id) && !is_int($id)) || !filter_var($id, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1]])) {
+        return ['success'=>false, 'message'=>'Select valid saved live shows.'];
+      }
+      $id = (int) $id;
+      if (isset($rows[$id])) continue;
+      $row = Store::get_live_entry((int) $id);
+      if (!$row) return ['success'=>false, 'message'=>'A selected live show is unavailable. Reload and review your selection.'];
+      $start = self::live_pacific_time($row);
+      if (!$start) return ['success'=>false, 'message'=>'Check the saved date and time for each selected show.'];
+      $key = $start->format('Y-m-d H:i') . '|' . strtolower(trim($row['show_title']));
+      $showing = (int) ($row['showing_id'] ?? 0);
+      if (isset($seen[$key]) || ($showing && isset($seen[$showing]))) {
+        return ['success'=>false, 'message'=>'Two saved rows describe the same showing. Review the selection before sending.'];
+      }
+      $seen[$key] = true;
+      if ($showing) $seen[$showing] = true;
+      $rows[(int) $id] = $row;
+    }
+    $request = $input['send_request_id'] ?? '';
+    return self::send_live_grosses_email(array_values($rows), $recipients, !empty($input['include_concessions']),
+      $test ? 'manual-live-test' : 'manual-live-email', is_string($request) ? $request : '');
+  }
+
+  public static function live_test_recipients(): array {
+    $to = self::test_email_list();
+    return count($to) === 1 && strtolower($to[0]) === 'jason@newportroxy.com' ? $to : [];
+  }
+
+  public static function live_pacific_time(array $row): ?\DateTimeImmutable {
+    static $times = [];
+    $key = $row['report_date'] . '|' . $row['show_time'];
+    if (isset($times[$key])) return $times[$key];
+    $start = self::start_at_for_entry_row($row['report_date'], $row['show_time']);
+    return $times[$key] = $start ? $start->setTimezone(new \DateTimeZone('America/Los_Angeles')) : null;
   }
 
   public static function handle_pull_report(): void {
@@ -3242,50 +3281,39 @@ class Reporter {
   }
 
   private static function send_live_grosses_email(array $row, array $recipients, bool $include_concessions, string $mode = 'manual-live-email', string $send_request_id = ''): array {
+    $is_test_send = $mode === 'manual-live-test';
+    if ($is_test_send && (!$recipients || $recipients !== self::live_test_recipients())) {
+      return ['success'=>false, 'message'=>'Unverified test recipient. No mail sent.'];
+    }
     $recipient_error = self::grosses_recipient_safety_error($recipients);
     if ($recipient_error !== '') return ['success' => false, 'message' => $recipient_error];
-    $attachment = self::write_live_csv($row, $include_concessions);
+    $rows = isset($row['report_date']) ? [$row] : $row;
     try {
-      $show_title = (string) ($row['show_title'] ?? 'Live Show');
-      $report_date = (string) ($row['report_date'] ?? '');
-      $show_time = (string) ($row['show_time'] ?? '');
-      $ticket_gross = round((float) ($row['gross_total'] ?? 0), 2);
-      $concessions = round((float) ($row['concessions_total'] ?? 0), 2);
-      $split = Store::live_financial_split($row);
-      $is_test_send = $mode === 'manual-live-test';
-
-      $subject = sprintf('Roxy live grosses for %s on %s', $show_title, $report_date);
-      if ($is_test_send) {
-        $subject = '[TEST] ' . $subject;
-      }
+      usort($rows, static fn($a, $b) => [self::live_pacific_time($a), $a['id']] <=> [self::live_pacific_time($b), $b['id']]);
+      $row = $rows[0];
+      $report_date = self::live_pacific_time($row)->format('Y-m-d');
+      [$sheet, $summary] = self::live_email_sheet($rows, $include_concessions);
+      $attachment = self::write_live_xlsx($report_date, $sheet);
+    } catch (\Throwable $error) {
+      return ['success'=>false, 'message'=>'Could not create the live XLSX. Check show times, ZIP support and private storage. No email sent.'];
+    }
+    try {
+      $single = count($rows) === 1;
+      $subject = ($is_test_send ? '[TEST] ' : '') . 'Roxy live grosses for '
+        . ($single ? $row['show_title'] . ' on ' . $report_date : count($rows) . ' shows from ' . $report_date);
       $body = Settings::get('theater_name', 'Newport Roxy Theater') . "\n";
-      if ($is_test_send) {
-        $body .= "This is a test live grosses email sent only to the configured admin alert address.\n\n";
+      if ($is_test_send) $body .= "Test copy for Jason only.\n";
+      $body .= "\nLive show grosses (Pacific time)\n";
+      foreach ($rows as $show) {
+        $body .= self::live_pacific_time($show)->format('Y-m-d g:i A') . ' — ' . $show['show_title'] . "\n";
       }
-      $body .= "Live show grosses\n\n";
-      $body .= sprintf("Show: %s\n", $show_title);
-      $body .= sprintf("Date: %s\n", $report_date);
-      $body .= sprintf("Show time: %s\n\n", $show_time);
-      $body .= sprintf("Presale tickets: %s\n", number_format_i18n((int) ($row['presale_qty'] ?? 0)));
-      $body .= sprintf("Online tickets: %s\n", number_format_i18n((int) ($row['online_qty'] ?? 0)));
-      $body .= sprintf("Door tickets: %s\n", number_format_i18n((int) ($row['door_qty'] ?? 0)));
-      $body .= sprintf("Group/subscriber: %s\n", number_format_i18n((int) ($row['group_sub_qty'] ?? 0)));
-      $body .= sprintf("Total attendance: %s\n", number_format_i18n((int) ($row['total_tickets'] ?? 0)));
-      $body .= sprintf("Ticket gross: $%s\n", number_format($ticket_gross, 2));
-      $body .= sprintf("Roxy ticket share (%s%%): $%s\n", number_format($split['roxy_share_percent'], 2), number_format($split['roxy_ticket_share'], 2));
-      $body .= sprintf("Performer ticket share: $%s\n", number_format($split['performer_ticket_share'], 2));
-      $body .= sprintf("Flat transfer to Roxy: %s$%s\n", $split['transfer_to_roxy'] > 0 ? '+' : ($split['transfer_to_roxy'] < 0 ? '-' : ''), number_format(abs($split['transfer_to_roxy']), 2));
-      $body .= sprintf("Roxy net after performer settlement (includes concessions): $%s\n", number_format($split['roxy_net'], 2));
-      $body .= sprintf("Performer net after settlement: $%s\n", number_format($split['performer_net'], 2));
-      if ($include_concessions) {
-        $body .= sprintf("Concessions gross: $%s\n", number_format($concessions, 2));
-        $body .= sprintf("Combined gross: $%s\n", number_format($ticket_gross + $concessions, 2));
-      }
-      $body .= "\nGenerated automatically by the Roxy Grosses plugin.";
+      $body .= "\n" . $summary . "\nSee the attached Excel workbook for each showing.\n";
 
       $request_id = self::valid_send_request_id($send_request_id) ? $send_request_id : self::new_send_request_id();
       $entry_id = max(0, (int) ($row['id'] ?? 0));
-      $row_fingerprint = hash('sha256', (string) json_encode([$row, $include_concessions, $recipients], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+      $snapshot = json_encode([$single ? $row : $rows, $include_concessions, $recipients], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+      if ($snapshot === false) return ['success'=>false, 'message'=>'Invalid live report data. No email sent.'];
+      $row_fingerprint = hash('sha256', $snapshot);
       $send_key = $is_test_send
         ? 'live-grosses-test:' . $entry_id . ':' . $request_id
         : 'live-grosses:' . $entry_id . ':' . $row_fingerprint;
@@ -3296,7 +3324,7 @@ class Reporter {
           'body' => $body,
           'attachment_name' => basename($attachment),
           'attachment_sha256' => is_file($attachment) ? hash_file('sha256', $attachment) : '',
-        ], ['mode' => $mode, 'request_id' => $request_id, 'include_concessions' => $include_concessions]);
+        ], ['mode' => $mode, 'live_entry_ids'=>array_column($rows, 'id'), 'request_id' => $request_id, 'include_concessions' => $include_concessions]);
       } catch (\Throwable $error) {
         return ['success' => false, 'message' => 'Email was not attempted because the durable send guard is unavailable: ' . $error->getMessage()];
       }
@@ -3310,7 +3338,33 @@ class Reporter {
         return ['success' => false, 'message' => 'A prior live email attempt is ' . $state . '. It was not sent again; review the outbox/logs before acting.'];
       }
       try {
-        $sent = wp_mail($recipients, $subject, $body, ['Content-Type: text/plain; charset=UTF-8'], [$attachment]);
+        $headers = ['Content-Type: text/plain; charset=UTF-8'];
+        $guard = static function ($result, $mail) use ($recipients, $headers, $attachment, $body, $subject) {
+          if (($mail['to'] ?? null) !== $recipients || ($mail['headers'] ?? null) !== $headers
+            || ($mail['attachments'] ?? null) !== [$attachment] || ($mail['message'] ?? null) !== $body
+            || ($mail['subject'] ?? null) !== $subject) return false;
+          return $result;
+        };
+        // Also catch copies added by mail plugins after WordPress parses the headers.
+        $check_envelope = static function ($mailer) use ($recipients) {
+          if (array_column($mailer->getToAddresses(), 0) !== $recipients
+            || $mailer->getCcAddresses() || $mailer->getBccAddresses()) {
+            $mailer->clearAllRecipients();
+            throw new \RuntimeException('Unexpected test email recipients.');
+          }
+        };
+        if ($is_test_send) {
+          add_filter('pre_wp_mail', $guard, PHP_INT_MAX, 2);
+          add_filter('phpmailer_init', $check_envelope, PHP_INT_MAX);
+        }
+        try {
+          $sent = wp_mail($recipients, $subject, $body, $headers, [$attachment]);
+        } finally {
+          if ($is_test_send) {
+            remove_filter('pre_wp_mail', $guard, PHP_INT_MAX);
+            remove_filter('phpmailer_init', $check_envelope, PHP_INT_MAX);
+          }
+        }
       } catch (\Throwable $error) {
         $recorded = EmailOutbox::finish((int) $claim['id'], 'uncertain', 'wp_mail threw: ' . substr($error->getMessage(), 0, 1500));
         return ['success' => false, 'message' => $recorded
@@ -3404,50 +3458,71 @@ class Reporter {
     });
   }
 
-  private static function write_live_csv(array $row, bool $include_concessions): string {
-    $report_date = (string) ($row['report_date'] ?? wp_date('Y-m-d'));
-    $safe_title = sanitize_title((string) ($row['show_title'] ?? 'live-show'));
-    $filename = 'live-grosses-' . $report_date . '-' . ($safe_title !== '' ? $safe_title : 'live-show') . '.csv';
-    return self::write_private_csv($filename, static function ($handle) use ($row, $include_concessions, $report_date): void {
-
+  // Sum the saved splits in cents, including per-show rounding and signed transfers.
+  private static function live_email_sheet(array $rows, bool $include): array {
+    $header = ['Show', 'Date (Pacific)', 'Time (Pacific)', 'Paid presales', 'Same-day online',
+      'Net paid door', 'Total paid', 'Roxy ticket %', 'Performer ticket %'];
+    $money = [
+      'ticket_gross'=>'Ticket gross', 'roxy_ticket_share'=>'Roxy ticket share',
+      'performer_ticket_share'=>'Performer ticket share', 'transfer_to_roxy'=>'Flat transfer to Roxy',
+      'performer_net'=>'Performer net after settlement',
+    ];
+    if ($include) {
+      $money += ['concessions_gross'=>'Concessions gross', 'combined'=>'Combined gross',
+        'roxy_net'=>'Roxy net after performer settlement (includes concessions)'];
+    } else {
+      $money['ticket_net'] = 'Roxy ticket net after transfer';
+    }
+    $sheet = [array_merge($header, array_values($money))];
+    $counts = [0, 0, 0, 0];
+    $totals = array_fill_keys(array_keys($money), 0);
+    foreach ($rows as $row) {
+      $date = self::live_pacific_time($row);
       $split = Store::live_financial_split($row);
-      $header = ['Report Date', 'Show Time', 'Show', 'Presale Tickets', 'Online Tickets', 'Door Tickets', 'Group/Subscriber', 'Total Attendance', 'Ticket Gross', 'Roxy Share Percent', 'Roxy Ticket Share', 'Performer Ticket Share', 'Flat Transfer to Roxy', 'Roxy Net (incl. concessions)', 'Performer Net'];
-      $record = [
-        $report_date,
-        (string) ($row['show_time'] ?? ''),
-        (string) ($row['show_title'] ?? ''),
-        (int) ($row['presale_qty'] ?? 0),
-        (int) ($row['online_qty'] ?? 0),
-        (int) ($row['door_qty'] ?? 0),
-        (int) ($row['group_sub_qty'] ?? 0),
-        (int) ($row['total_tickets'] ?? 0),
-        '$' . number_format((float) ($row['gross_total'] ?? 0), 2, '.', ''),
-        number_format($split['roxy_share_percent'], 2, '.', '') . '%',
-        '$' . number_format($split['roxy_ticket_share'], 2, '.', ''),
-        '$' . number_format($split['performer_ticket_share'], 2, '.', ''),
-        '$' . number_format($split['transfer_to_roxy'], 2, '.', ''),
-        '$' . number_format($split['roxy_net'], 2, '.', ''),
-        '$' . number_format($split['performer_net'], 2, '.', ''),
-      ];
-
-      if ($include_concessions) {
-        $ticket_gross = round((float) ($row['gross_total'] ?? 0), 2);
-        $concessions = round((float) ($row['concessions_total'] ?? 0), 2);
-        $header[] = 'Concessions Gross';
-        $header[] = 'Combined Gross';
-        $record[] = '$' . number_format($concessions, 2, '.', '');
-        $record[] = '$' . number_format($ticket_gross + $concessions, 2, '.', '');
+      $percent = $split['roxy_share_percent'];
+      $qty = [(int) $row['presale_qty'], (int) $row['online_qty'], (int) $row['door_qty']];
+      $qty[] = array_sum($qty);
+      foreach ($qty as $i=>$value) $counts[$i] += $value;
+      $line = [$row['show_title'], $date->format('Y-m-d'), $date->format('g:i A'), ...$qty, $percent, round(100 - $percent, 2)];
+      $split['combined'] = $split['ticket_gross'] + $split['concessions_gross'];
+      $split['ticket_net'] = $split['roxy_ticket_share'] + $split['transfer_to_roxy'];
+      foreach ($money as $key=>$label) {
+        $cents = (int) round($split[$key] * 100);
+        $totals[$key] += $cents;
+        $line[] = $cents / 100;
       }
+      $sheet[] = $line;
+    }
+    $total = ['Totals', '', '', ...$counts, '', ''];
+    $summary = '';
+    foreach ($counts as $i=>$value) $summary .= $header[3 + $i] . ': ' . number_format($value) . "\n";
+    foreach ($money as $key=>$label) {
+      $total[] = $totals[$key] / 100;
+      if ($key === 'roxy_ticket_share' && count($rows) === 1) $label .= ' (' . number_format($percent, 2) . '%)';
+      $summary .= $label . ': $' . number_format($totals[$key] / 100, 2) . "\n";
+    }
+    $sheet[] = $total;
+    return [$sheet, $summary];
+  }
 
-      self::put_attachment_row($handle, $header);
-      self::put_attachment_row($handle, $record);
-    });
+  private static function write_live_xlsx(string $date, array $sheet): string {
+    $path = self::private_attachment_path('live-grosses-' . $date . '.xlsx');
+    try {
+      Workbook::write_simple_xlsx($path, 'Live Grosses', $sheet);
+      if (!chmod($path, 0600) || !is_readable($path) || !filesize($path)) {
+        throw new \RuntimeException('Cannot secure or read workbook.');
+      }
+      return $path;
+    } catch (\Throwable $error) {
+      self::remove_csv_attachment($path);
+      throw $error;
+    }
   }
 
   /** Only files created by this request may be removed by the attachment cleanup. */
   private static array $csv_attachments = [];
 
-  private static function write_private_csv(string $filename, callable $writer): string {
+  private static function private_attachment_path(string $filename): string {
     $temp = realpath(sys_get_temp_dir());
     if ($temp === false || !is_dir($temp) || !is_writable($temp)) {
       throw new \RuntimeException('Private report temporary storage is unavailable.');
@@ -3462,14 +3537,23 @@ class Reporter {
     if (!mkdir($dir, 0700)) {
       throw new \RuntimeException('Unable to create private report storage.');
     }
-    $stem = (string) preg_replace('/\.csv$/i', '', $filename);
-    $filename = substr((string) preg_replace('/[^a-zA-Z0-9._-]/', '-', $stem), 0, 176) . '.csv';
+    $extension = str_ends_with($filename, '.xlsx') ? '.xlsx' : '.csv';
+    $stem = substr($filename, 0, -strlen($extension));
+    $filename = substr((string) preg_replace('/[^a-zA-Z0-9._-]/', '-', $stem), 0, 175) . $extension;
     $path = $dir . DIRECTORY_SEPARATOR . $filename;
     self::$csv_attachments[$path] = $dir;
     register_shutdown_function(static function () use ($path): void { self::remove_csv_attachment($path); });
+    if (!chmod($dir, 0700)) {
+      self::remove_csv_attachment($path);
+      throw new \RuntimeException('Unable to protect report storage.');
+    }
+    return $path;
+  }
+
+  private static function write_private_csv(string $filename, callable $writer): string {
+    $path = self::private_attachment_path($filename);
     $handle = null;
     try {
-      if (!chmod($dir, 0700)) throw new \RuntimeException('Unable to protect report storage.');
       $handle = fopen($path, 'x+b');
       if ($handle === false || !chmod($path, 0600)) throw new \RuntimeException('Unable to create private CSV attachment.');
       $writer($handle);
