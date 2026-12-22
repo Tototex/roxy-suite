@@ -2027,6 +2027,9 @@ class Reporter {
   private static function is_live_door_line_item(array $line_item, array $showings): bool {
     $variation = strtolower(trim((string) ($line_item['variation_name'] ?? '')));
     $name = strtolower(trim((string) ($line_item['name'] ?? '')));
+    // This Square check-in represents tickets already counted in Woo sales.
+    if ($name === 'tickets' && $variation === 'live show - pre sale') return false;
+
     $value = trim($variation !== '' ? $variation : $name);
     if ($value === '') {
       return false;

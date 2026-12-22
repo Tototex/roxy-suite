@@ -828,6 +828,7 @@ jobs:
             grosses-export-regression.php
             grosses-fresh-email-allocation-regression.php
             grosses-list-compatibility-regression.php
+            grosses-live-prepaid-regression.php
             grosses-refund-auto-regression.php
             grosses-refund-completion-store-regression.php
             grosses-refund-webhook-regression.php
